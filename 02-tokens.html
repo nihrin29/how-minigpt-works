@@ -37,6 +37,43 @@
 <h3>Byte-level BPE (what I used)</h3>
 <p>My tokenizer is <b>byte-level</b> (like GPT-2): it starts from all 256 possible bytes, so <b>any</b> text can be encoded, even emojis or Bangla, with no "unknown" token. Spaces are glued to the start of the next word, which is why GPT-2-style tokenizers show <code>Ġdog</code> (Ġ = a space).</p>
 
+<h3>What are "bytes"? UTF-8 in two minutes</h3>
+<p>A computer can only store numbers, so text has to become numbers before anything else happens. That takes two steps:</p>
+<ol>
+  <li><b>Unicode</b> gives every character in every language its own number, called a <b>code point</b>. "A" is 65 (written <code>U+0041</code>), "é" is 233, the Bangla letter "ক" is 2453, and "🐶" is 128054. There are about 150,000 of them.</li>
+  <li><b>UTF-8</b> is the rule for storing those numbers as <b>bytes</b>. A byte is 8 bits, so it holds a number from 0 to 255. Small code points fit in one byte, and bigger ones are split across 2, 3 or 4 bytes.</li>
+</ol>
+<table>
+  <tr><th>Characters</th><th>Bytes each in UTF-8</th><th>Example</th></tr>
+  <tr><td>English letters, digits, punctuation (old ASCII)</td><td><b>1</b></td><td><code>d</code> → 64</td></tr>
+  <tr><td>Accented Latin letters, Greek, Arabic…</td><td><b>2</b></td><td><code>é</code> → C3 A9</td></tr>
+  <tr><td>Bangla, Hindi, Chinese, Japanese…</td><td><b>3</b></td><td><code>ক</code> → E0 A6 95</td></tr>
+  <tr><td>Emojis</td><td><b>4</b></td><td><code>🐶</code> → F0 9F 90 B6</td></tr>
+</table>
+<p>That's why my tokenizer starts from <b>256</b> pieces: whatever the language, every text is a sequence of bytes, and there are only 256 possible bytes. If all 256 are in the vocabulary, nothing can ever be "unknown". The worst case is that a text gets split into one token per byte.</p>
+<div class="widget">
+  <div class="wtitle">Text → code points → UTF-8 bytes</div>
+  <div class="whint">Type anything, or click an example. Each character shows its Unicode number and its bytes, coloured by how many bytes it needs.</div>
+  <div class="controls">
+    <input id="u8-in" type="text" value="My dog 🐶" style="font:16px var(--sans);padding:7px 10px;border-radius:8px;border:1px solid var(--line);min-width:240px">
+    <button class="btn ghost u8-ex">dog</button><button class="btn ghost u8-ex">café</button><button class="btn ghost u8-ex">কুকুর</button><button class="btn ghost u8-ex">🐶</button>
+  </div>
+  <div id="u8-cells" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div>
+  <div class="out" id="u8-out"></div>
+</div>
+<div class="mine">
+  <b>What my real tokenizer does with these</b> (I ran it on each text):
+  <table>
+    <tr><th>Text</th><th>UTF-8 bytes</th><th>Tokens</th><th>Pieces</th></tr>
+    <tr><td><code>My dog is happy.</code></td><td>16</td><td><b>5</b></td><td><code>My</code> · <code>␣dog</code> · <code>␣is</code> · <code>␣happy</code> · <code>.</code></td></tr>
+    <tr><td><code>café</code></td><td>5</td><td><b>3</b></td><td><code>c</code> · <code>af</code> · <code>é</code></td></tr>
+    <tr><td><code>কুকুর</code> (Bangla for "dog")</td><td>15</td><td><b>15</b></td><td>one token per byte</td></tr>
+    <tr><td><code>🐶</code></td><td>4</td><td><b>4</b></td><td>one token per byte</td></tr>
+  </table>
+  English gets about 3 bytes per token, because BPE learned English merges from my English training data. Bangla never appeared there, so no Bangla merges were learned: every byte stays its own token. The model <i>can</i> read Bangla (nothing is unknown), but "dog" in Bangla costs 15 tokens against 1 for "␣dog" in English, and the model never learned what those bytes mean. That's why MiniGPT only works in English.
+</div>
+<div class="term"><b>Why a single token can show as �:</b> one Bangla token here is only <i>one third</i> of a character. A third of a character isn't valid UTF-8 on its own, so when it's decoded alone it shows as the replacement symbol <b>�</b>. Once all three bytes are together, the decoder turns them back into "ক". In my code, <code>prepare.py</code> also opens every text file with <code>encoding="utf-8", errors="ignore"</code>, so a few broken bytes in a downloaded file are skipped instead of crashing the whole run.</div>
+
 <h3>The special token &lt;|endoftext|&gt;</h3>
 <p>One token is special: <code>&lt;|endoftext|&gt;</code> (called <b>EOT</b>, end of text). It's placed between documents during pretraining, so the model learns where one text ends and the next begins. Later I used it as the <b>stop token</b>: when the model writes EOT, generation stops. In fine-tuning, every answer ends with EOT, so the model learns to stop after one answer.</p>
 
@@ -167,5 +204,36 @@ const fs = () => {
     `as int64 in memory (8 bytes each) it would be ${(t * 8).toFixed(1)} GB → that's why training reads it with memmap instead`;
 };
 tb.addEventListener("input", fs); fs();
+
+// ---------- UTF-8 explorer ----------
+(function () {
+  const inp = document.getElementById("u8-in"), cells = document.getElementById("u8-cells"), out = document.getElementById("u8-out");
+  const enc = new TextEncoder();
+  const colors = { 1: ["#e4eef9", "#2f6db5"], 2: ["#e8f1ec", "#1f4d3a"], 3: ["#fbe9df", "#d9622b"], 4: ["#efe7f8", "#7a4fb5"] };
+  function draw() {
+    cells.innerHTML = "";
+    const chars = [...inp.value];   // [...str] splits by real characters, so an emoji stays one piece
+    let total = 0;
+    chars.forEach((ch) => {
+      const bytes = [...enc.encode(ch)], cp = ch.codePointAt(0);
+      total += bytes.length;
+      const [bg, fg] = colors[bytes.length];
+      const d = document.createElement("div");
+      d.style.cssText = `background:${bg};border:1.5px solid ${fg};border-radius:10px;padding:6px 10px;text-align:center;min-width:56px`;
+      d.innerHTML = `<div style="font-size:22px;font-weight:700"></div><div style="font:11px var(--mono);color:var(--ink-3)"></div><div style="font:12px var(--mono);color:${fg};font-weight:700"></div><div style="font-size:11px;color:${fg}"></div>`;
+      const k = d.children;
+      k[0].textContent = ch === " " ? "␣" : ch;
+      k[1].textContent = "U+" + cp.toString(16).toUpperCase().padStart(4, "0") + " (" + cp + ")";
+      k[2].textContent = bytes.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+      k[3].textContent = bytes.length + (bytes.length === 1 ? " byte" : " bytes");
+      cells.append(d);
+    });
+    out.textContent = `${chars.length} character${chars.length === 1 ? "" : "s"} → ${total} byte${total === 1 ? "" : "s"} in UTF-8.\n` +
+      `My tokenizer starts from these ${total} bytes and then merges the pairs it learned in training. With no learned merges (e.g. Bangla), it stays at ${total} tokens.`;
+  }
+  inp.addEventListener("input", draw);
+  document.querySelectorAll(".u8-ex").forEach((b) => (b.onclick = () => { inp.value = b.textContent; draw(); }));
+  draw();
+})();
 </script>
 </body></html>

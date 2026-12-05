@@ -188,7 +188,8 @@ PAGES.filter((p) => p.file && p.file !== "index.html").forEach((p) => {
     "12-app.html": "Flask routes, the answer pipeline, each file and function, security.",
     "13-database.html": "SQLite: 7 tables, how they link, where the file lives.",
     "14-deployment.html": "GitHub, Hugging Face, Codespaces, Docker, and why this setup.",
-    "glossary.html": "Every important term in one line.",
+    "glossary.html": "118 terms in plain English, searchable, each linked to its chapter.",
+    "quiz.html": "140 multiple-choice questions and 47 viva questions with model answers.",
   };
   document.getElementById("cards").insertAdjacentHTML("beforeend",
     `<a class="card" href="${p.file}"><div class="cnum">${p.num}</div><div class="ctitle">${p.title}</div><div class="ctext">${blurbs[p.file] || ""}</div></a>`);

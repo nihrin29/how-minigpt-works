@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The app and its code · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 3 · Chapter 12</div>
+<h1>The Boop app and its code</h1>
+<p class="lead">Boop is a <b>Flask</b> web app around my GPT. The browser shows the pages; the Python server handles accounts, pets, chats and the database, and asks my model. This chapter goes through every file and the important functions.</p>
+
+<h2>1. The big picture</h2>
+<div class="widget">
+  <div class="wtitle">Click a part to see what it does</div>
+  <svg id="arch" viewBox="0 0 640 300" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="arch-out">Click a box.</div>
+</div>
+<div class="term"><b>Client and server:</b> the <b>client</b> is the browser (HTML for structure, CSS for looks, JavaScript for interaction). The <b>server</b> is my Python program. They talk over <b>HTTP</b>: the browser sends a <b>request</b> (GET = "give me a page", POST = "here is some data"), the server sends a <b>response</b> (an HTML page or JSON data).</div>
+
+<h2>2. The files</h2>
+<table>
+  <tr><th>File</th><th>Lines</th><th>Job</th></tr>
+  <tr><td><code>app/server.py</code></td><td class="num">689</td><td>Flask routes: every page and API, login, CSRF, uploads, streaming answers</td></tr>
+  <tr><td><code>app/assistant.py</code></td><td class="num">246</td><td>Boop's brain: question → small talk / follow-up / safety / topic / search + GPT → mood, banner, chips</td></tr>
+  <tr><td><code>rag_chat.py</code></td><td class="num">~150</td><td>PetAssistant: search, build the prompt, my GPT answers, safety net, <code>complete()</code></td></tr>
+  <tr><td><code>rag.py</code></td><td></td><td>the search: TF-IDF, embeddings, hybrid score, rules, <code>on_topic</code></td></tr>
+  <tr><td><code>app/safety.py</code></td><td class="num">179</td><td>hand-checked list of 56 foods and plants → ❌ Toxic / ⚠️ Careful / ✅ Safe</td></tr>
+  <tr><td><code>app/db.py</code></td><td class="num">156</td><td>SQLite: the 7 tables, connection per request (<a href="13-database.html">chapter 13</a>)</td></tr>
+  <tr><td><code>app/compare.py</code></td><td class="num">50</td><td>Developer page: ask the base, pet and RAG models the same question</td></tr>
+  <tr><td><code>app/content.py</code></td><td class="num">140</td><td>greetings, tips, starter questions, human years, health reminders</td></tr>
+  <tr><td><code>templates/*.html</code></td><td></td><td>Jinja templates: the HTML of each page, sharing <code>app_base.html</code></td></tr>
+  <tr><td><code>static/js/chat.js</code></td><td class="num">404</td><td>the chat screen: send, read the stream, show steps and the answer</td></tr>
+  <tr><td><code>static/js/csrf.js</code></td><td class="num">30</td><td>adds the CSRF token to every form and fetch</td></tr>
+  <tr><td><code>static/js/vets.js</code></td><td class="num">185</td><td>Find a vet: Leaflet map + OpenStreetMap search</td></tr>
+  <tr><td><code>static/js/developer.js</code></td><td class="num">114</td><td>Developer page: inspect a question, compare models</td></tr>
+  <tr><td><code>static/js/shell.js</code></td><td class="num">36</td><td>sidebar: open/close on phones, search and delete chats</td></tr>
+</table>
+
+<h2>3. Flask in 60 seconds</h2>
+<p>Flask maps a URL to a Python function with a <b>decorator</b>. When the browser asks for that URL, Flask runs the function and sends back what it returns.</p>
+<pre class="code">@app.route("/login", methods=["GET", "POST"])
+def login():
+    error = None
+    if request.method == "POST":
+        email = request.form["email"].strip().lower()
+        row = db.get_db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if row is None or not check_password_hash(row["password_hash"], request.form["password"]):
+            error = "That email and password don't match."
+        else:
+            session.clear()
+            session["user_id"] = row["id"]
+            return redirect(url_for("chat"))
+    return render_template("login.html", error=error, form=request.form)</pre>
+<ul class="explain">
+  <li><code>@app.route(...)</code><span>This function handles <code>/login</code>. GET shows the form; POST receives it.</span></li>
+  <li><code>request.form</code><span>The fields the user typed.</span></li>
+  <li><code>execute("… WHERE email = ?", (email,))</code><span>A <b>parameterised query</b>: the <code>?</code> is filled in safely by SQLite, so typed text can never become SQL (<b>prevents SQL injection</b>).</span></li>
+  <li><code>check_password_hash</code><span>Hashes the typed password the same way and compares. The real password is never stored.</span></li>
+  <li><code>session["user_id"]</code><span>Remembers who is logged in, inside a <b>signed cookie</b>.</span></li>
+  <li><code>redirect(url_for("chat"))</code><span>Send the browser to the chat page.</span></li>
+  <li><code>render_template(...)</code><span>Fill the Jinja template with values and return the HTML.</span></li>
+</ul>
+<div class="term"><b>Jinja templates:</b> HTML with placeholders. <code>{{ pet.name }}</code> inserts a value (automatically escaped, so typed HTML can't run), <code>{% for %}</code> loops, <code>{% extends "app_base.html" %}</code> reuses the shared frame (sidebar, top bar) on every page.</div>
+<div class="term"><b>Decorators I wrote:</b> <code>@login_required</code> wraps a page function: if <code>"user_id"</code> isn't in the session, it redirects to the login page instead of running the page.</div>
+
+<h2>4. All the routes</h2>
+<div class="widget">
+  <div class="wtitle">Every "door" into the app</div>
+  <div class="whint">Filter by type. P = page (HTML), A = API (JSON), F = form post (then redirect).</div>
+  <div class="controls" id="rt-btns"></div>
+  <div id="rt" style="overflow-x:auto"></div>
+</div>
+
+<h2>5. One question, start to finish</h2>
+<div class="widget">
+  <div class="wtitle">Follow "Brian chewed a lily leaf" through the code</div>
+  <div class="whint">Brian is the user's cat. Press Next to go step by step.</div>
+  <div class="controls"><button class="btn ghost" id="fl-prev">◀ Back</button><button class="btn" id="fl-next">Next ▶</button><span id="fl-n" style="font:600 13px var(--mono);color:#7c887f"></span></div>
+  <div id="fl" style="min-height:220px"></div>
+</div>
+
+<h2>6. assistant.py: Boop's brain</h2>
+<p><code>Boop.answer(question, pet, skip, step, previous)</code> returns everything the chat shows. The order matters:</p>
+<ol>
+  <li><b>Small talk</b> ("hi", "thanks", "bye", up to 6 words) → a friendly reply with a mood face. No model needed.</li>
+  <li><b>Follow-up memory:</b> a short question that points back ("Is it serious?", "What are the reasons?") and names no animal is joined with the <b>previous</b> question (at most 30 words, only one, because the model only sees 256 tokens).</li>
+  <li><b>Safety check</b> (<code>safety.check</code>): looks for a listed food or plant, picks the most serious match, adjusted for the animal (avocado is ⚠️ for dogs but ❌ for rabbits).</li>
+  <li><b>Pet name → pet type:</b> "Brian chewed…" → "my cat chewed…", because my GPT never saw pet names in training.</li>
+  <li><b>Topic guardrail:</b> no pet word, no pet name, no listed food → "I'm Boop, I can only help with pets", without asking the model.</li>
+  <li><b>Search + GPT</b> (under a <b>lock</b>: one question at a time on the model). If even the best match scores below 0.15 → "not found".</li>
+  <li><b>Mood and emergency banner:</b> danger words (poison, seizure, bleeding, swallowed…) or a toxic food + "ate" → worried face and a red "Find a vet" banner.</li>
+  <li><b>Follow-up chips:</b> two suggested next questions by topic.</li>
+</ol>
+<div class="file">assistant.py · follow-up detection</div>
+<pre class="code">def is_followup(question, pet_name=None):
+    if len(question.split()) &gt; 10 or ANIMAL.search(question):
+        return False
+    if pet_name and re.search(rf"\b{re.escape(pet_name)}\b", question, re.IGNORECASE):
+        return False
+    own_words = [w for w in words(question) if w not in POINTERS]
+    if len(own_words) &gt;= 2:
+        return False
+    return bool(FOLLOW.search(question))</pre>
+<ul class="explain">
+  <li><code>&gt; 10 words or an animal</code><span>Long questions or ones naming an animal stand on their own.</span></li>
+  <li><code>own_words ≥ 2</code><span>"Suggest a healthy diet for him" has its own topic (healthy, diet), so it's a new question even though it says "him".</span></li>
+  <li><code>FOLLOW.search</code><span>Pointer words: it, that, they, "the reasons", "what should I do", or starting with why/how.</span></li>
+</ul>
+<div class="file">assistant.py · the safety badge (safety.py)</div>
+<pre class="code">def check(question, default_kind=None):
+    q = " " + re.sub(r"[^a-z\- ]", " ", question.lower()) + " "
+    for phrase in NOT_FOOD:                      # "milk teeth" is not about milk
+        q = q.replace(phrase, " ")
+    kind = pet_kind_in(question, default_kind)
+    found = []
+    for item in ITEMS:
+        hits = [w for w in item["words"] if f" {w} " in q]
+        if hits:
+            level = item["level"].get(kind, item["level"]["all"])
+            found.append({...})
+    return sorted(found, key=lambda f: (ORDER[f["level"]], -len(f["match"])))[0] if found else None</pre>
+<div class="mine">The safety list is <b>normal code, not AI</b>: it gives the same verified answer every time, independent of the model. It's a <b>guardrail</b>: even if the model made a mistake, the ❌ Toxic badge above the answer would still be right.</div>
+
+<h2>7. rag_chat.py: the model's part</h2>
+<div class="file">rag_chat.py · PetAssistant.pick (shortened)</div>
+<pre class="code">found = self.retriever.search(search_query or question, k=k + skip)[skip:]
+if not found or found[0]["score"] &lt; MIN_SCORE:
+    return {"answer": NOT_FOUND, ...}
+context = "\n".join(f"[{i + 1}] {f['text']}" for i, f in enumerate(found))
+prompt = f"Context: {context}\nQuestion: {question}\nAnswer:"
+out = self.model.generate(ids, max_new_tokens=80, temperature=0, stop_id=self.tok.eot_id)
+answer = self.tok.decode(out[len(prompt_ids):]).replace("&lt;|endoftext|&gt;", "").split("\n")[0]
+aw = set(words(answer))
+overlaps = [len(aw &amp; set(words(f["text"]))) / max(1, len(aw)) for f in found]
+best = max(range(len(found)), key=lambda i: overlaps[i])
+if overlaps[best] &lt; 0.8 or len(aw) &lt; 3:
+    return {"answer": found[0]["text"], ..., "note": "safety net: showed top source"}
+top = found[0]
+if best != 0 and "fact sheet" in top["source"] and top["score"] &gt;= 1.2 * found[best]["score"]:
+    return {"answer": top["text"], ..., "note": "safety rule: trusted fact sheet line"}
+return {"answer": answer, "used": found[best], "note": "model answer"}</pre>
+<ul class="explain">
+  <li><code>skip</code><span>"Show another source" asks again but skips the best results.</span></li>
+  <li><code>MIN_SCORE = 0.15</code><span>Nothing related found → honest "not found" instead of a guess.</span></li>
+  <li><code>prompt = …</code><span>Exactly the format the RAG fine-tune was trained on.</span></li>
+  <li><code>temperature=0</code><span>Greedy: deterministic, copies the most likely sentence.</span></li>
+  <li><code>overlaps</code><span>Which source did it copy? The one sharing the most words with the answer.</span></li>
+  <li><code>&lt; 0.8</code><span><b>Safety net:</b> if the answer isn't ≥ 80% from one source, it may be made up, so show the top search result instead.</span></li>
+  <li><code>≥ 1.2 ×</code><span><b>Safety rule:</b> if a fact-sheet line clearly won the search but the model copied a weaker sentence, show the fact-sheet line.</span></li>
+</ul>
+<p>Then <code>complete()</code> adds at most <b>one</b> extra sentence: an <b>explanation</b> in front if the chosen sentence explains nothing (only "see a vet"), or an <b>advice</b> sentence after it if it explains but gives no advice. The extra sentence must come from a trusted source (not a forum), share at least 2 topic words with the chosen one, and be about the same animal. Both sentences are cited.</p>
+
+<h2>8. Streaming: "Boop is thinking…" live</h2>
+<p>An answer takes several seconds on CPU. Instead of a blank wait, the server sends each step <b>as it happens</b>, as one line of JSON per step (<b>NDJSON</b>, newline-delimited JSON), then a last line with the answer.</p>
+<div class="widget">
+  <div class="wtitle">What travels over the network</div>
+  <div class="whint">Press play to watch the lines arrive and the chat update.</div>
+  <div class="controls"><button class="btn" id="st-play">▶ Play</button></div>
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px">
+    <div class="out" id="st-wire" style="min-height:200px;font-size:12px"></div>
+    <div id="st-chat" style="background:#fff;border:1px solid #d9d2c1;border-radius:10px;padding:10px;min-height:200px;font-size:13.5px"></div>
+  </div>
+</div>
+<div class="file">server.py · api_ask (the streaming part)</div>
+<pre class="code">updates = queue.Queue()
+
+def work():
+    updates.put(("result", boop.answer(question, pet, skip=skip, previous=previous,
+                                       step=lambda label, detail: updates.put(("step", label, detail)))))
+
+def stream():
+    threading.Thread(target=work, daemon=True).start()
+    while True:
+        item = updates.get()
+        if item[0] == "step":
+            yield json.dumps({"step": item[1], "detail": item[2]}) + "\n"
+            continue
+        ...                                   # save the answer in the database
+        yield json.dumps({"chat_id": chat_id, "message": ...}) + "\n"
+        return
+
+return Response(stream_with_context(stream()), mimetype="application/x-ndjson")</pre>
+<ul class="explain">
+  <li><code>queue.Queue()</code><span>A thread-safe line: one thread puts items in, another takes them out.</span></li>
+  <li><code>work()</code><span>Runs <code>boop.answer</code> in a <b>helper thread</b>; every step calls the <code>step</code> callback, which drops it in the queue.</span></li>
+  <li><code>stream()</code><span>A <b>generator</b>: each <code>yield</code> sends one line to the browser immediately.</span></li>
+  <li><code>updates.get()</code><span>Waits until the next item arrives.</span></li>
+  <li><code>application/x-ndjson</code><span>Tells the browser it's a stream of JSON lines.</span></li>
+</ul>
+<div class="file">static/js/chat.js · askStream</div>
+<pre class="code">const reader = res.body.getReader();
+const decoder = new TextDecoder();
+let buffer = "", final = null;
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buffer += decoder.decode(value, { stream: true });
+  let nl;
+  while ((nl = buffer.indexOf("\n")) &gt;= 0) {
+    const line = buffer.slice(0, nl).trim();
+    buffer = buffer.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.step) onStep({ label: msg.step, detail: msg.detail }); else final = msg;
+  }
+}</pre>
+<ul class="explain">
+  <li><code>getReader()</code><span>Read the response piece by piece as it arrives, instead of waiting for the end.</span></li>
+  <li><code>buffer</code><span>A piece may end in the middle of a line, so keep the unfinished part until its newline arrives.</span></li>
+  <li><code>JSON.parse(line)</code><span>A step → add it to the "thinking" list; the last line → the answer.</span></li>
+</ul>
+
+<h2>9. Security</h2>
+<div class="widget">
+  <div class="wtitle">Attacks and how Boop blocks them</div>
+  <div class="controls" id="sec-btns"></div>
+  <div class="out" id="sec-out"></div>
+</div>
+<div class="file">server.py · CSRF check before every POST</div>
+<pre class="code">@app.before_request
+def check_csrf():
+    if request.method == "POST":
+        sent = request.headers.get("X-CSRFToken") or request.form.get("csrf_token", "")
+        if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
+            return render_template("not_found.html", heading="This page expired", ...), 400</pre>
+<ul class="explain">
+  <li><code>@app.before_request</code><span>Runs before every request.</span></li>
+  <li><code>X-CSRFToken / csrf_token</code><span>The token comes as a header (fetch) or a hidden form field (<code>csrf.js</code> adds both).</span></li>
+  <li><code>compare_digest</code><span>Compares in constant time, so an attacker can't guess the token from how long the comparison takes.</span></li>
+</ul>
+
+<h2>10. Other features</h2>
+<ul>
+  <li><b>My pets:</b> add/edit pets, avatar or photo upload (max 5 MB), health records (vaccination every 12 months, deworming 3, flea treatment 1) with "due soon / overdue" reminders, age in human years, a printable <b>vet report</b>.</li>
+  <li><b>Find a vet</b> (<code>vets.js</code>): a <b>Leaflet</b> map with OpenStreetMap France tiles (Esri as backup after 3 failed tiles). "Use my location" asks the browser's permission, then the <b>Overpass API</b> finds places tagged <code>amenity=veterinary</code> within 20 km. Two Overpass servers are asked at once and the first good answer wins (<code>Promise.any</code>), with a 20-second timeout. Distances use the <b>haversine formula</b>. The 3 nearest get Call / Go buttons.</li>
+  <li><b>Developer page:</b> statistics from the database (questions, 👍/👎, how often the safety net was used), <b>Inspect</b> (every step, the exact prompt, token counts and tokens/second), and <b>Compare</b>: the base model, pet fine-tune and Boop answer the same question. Each model is ~400 MB, so <code>compare.py</code> loads one, answers, and unloads it.</li>
+  <li><b>Chat extras:</b> read aloud (browser speech), copy, show another source, 👍/👎 feedback, save to notes, chat history with search and delete.</li>
+  <li><b>Settings:</b> change name/email/password, preferences (animations, read-aloud), delete account (everything is removed).</li>
+</ul>
+<div class="term"><b>Warm-up:</b> loading two 98.6 M models and the search index takes a while, so on the server (<code>BOOP_PRELOAD=1</code>) a background thread loads them at start-up. Otherwise the first question would wait for it.</div>
+
+<div class="viva">
+  <div class="q">What is Flask?</div>A small Python web framework: decorators map URLs to functions, Jinja templates make the HTML, and it handles requests, sessions and cookies.
+  <div class="q">How are passwords stored?</div>As a hash made with <code>generate_password_hash</code> (scrypt, with a random salt). At login the typed password is hashed and compared; the real password is never stored.
+  <div class="q">What is CSRF and how do you prevent it?</div>Another website making your logged-in browser send a request to Boop. Every POST must include a secret per-session token that the other site can't read; requests without it are refused.
+  <div class="q">How do you prevent SQL injection?</div>Every query uses <code>?</code> placeholders, so user input is always data, never SQL.
+  <div class="q">Why stream the answer?</div>It takes seconds on CPU; streaming each step as NDJSON shows real progress, so the user isn't staring at a blank screen.
+  <div class="q">Why a lock around the model?</div>One model in memory serves all users; the lock lets one question use it at a time so they don't interfere or run out of memory.
+  <div class="q">What happens if the model file is missing?</div>"Sources only" mode: Boop shows the best search sentence with its source, and switches to the model once the file exists.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- architecture ----------
+const BOX = [
+  { id: "br", x: 10, y: 110, w: 120, h: 80, t: "Browser", s: "HTML · CSS · JS", d: "The client. Jinja-made HTML pages, style.css, and chat.js / vets.js / developer.js / csrf.js / shell.js. Sends requests with forms and fetch()." },
+  { id: "fl", x: 190, y: 110, w: 130, h: 80, t: "server.py", s: "Flask routes", d: "Receives every request, checks login and CSRF, reads/writes the database, calls Boop, and returns HTML pages or JSON. Runs under gunicorn on the server." },
+  { id: "as", x: 380, y: 30, w: 120, h: 70, t: "assistant.py", s: "Boop's brain", d: "Small talk, follow-up memory, safety badge, topic check, then search + GPT, then mood, emergency banner and follow-up chips." },
+  { id: "rc", x: 380, y: 125, w: 120, h: 50, t: "rag_chat.py", s: "PetAssistant", d: "Builds the prompt from the 3 search results, runs my GPT (greedy), checks the answer (safety net / safety rule) and completes it with one more sentence." },
+  { id: "db", x: 380, y: 210, w: 120, h: 70, t: "db.py", s: "SQLite boop.db", d: "One file database with 7 tables: users, pets, health, chats, messages, notes, feedback." },
+  { id: "rg", x: 530, y: 30, w: 100, h: 60, t: "rag.py", s: "hybrid search", d: "TF-IDF word search + my embedding model's meaning search over ~67,000 sentences, with source weights and rules." },
+  { id: "md", x: 530, y: 120, w: 100, h: 60, t: "my GPT ×2", s: "98.6 M each", d: "out/rag/ckpt.pt writes the answer; out/embed/ckpt.pt makes the meaning vectors. Both downloaded from my private Hugging Face repo." },
+  { id: "sf", x: 530, y: 210, w: 100, h: 60, t: "safety.py", s: "56 foods/plants", d: "The hand-checked list behind the ❌ / ⚠️ / ✅ badge. Normal code, not AI." },
+];
+const LINKS = [["br", "fl"], ["fl", "as"], ["fl", "db"], ["as", "rc"], ["as", "sf"], ["rc", "rg"], ["rc", "md"]];
+(function () {
+  const S = $("#arch"), by = Object.fromEntries(BOX.map((b) => [b.id, b]));
+  LINKS.forEach(([a, b]) => { const A = by[a], B = by[b];
+    S.append(svgEl("line", { x1: A.x + A.w, y1: A.y + A.h / 2, x2: B.x, y2: B.y + B.h / 2, stroke: "#9fbcab", "stroke-width": 2.5, class: "flowline" })); });
+  BOX.forEach((b) => {
+    const g = svgEl("g", { style: "cursor:pointer" });
+    const r = svgEl("rect", { x: b.x, y: b.y, width: b.w, height: b.h, rx: 10, fill: "#fff", stroke: "#1f4d3a", "stroke-width": 2 });
+    const t = svgEl("text", { x: b.x + b.w / 2, y: b.y + b.h / 2 - 2, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: "#1f4d3a" }); t.textContent = b.t;
+    const s = svgEl("text", { x: b.x + b.w / 2, y: b.y + b.h / 2 + 15, "text-anchor": "middle", "font-size": 11, fill: "#7c887f" }); s.textContent = b.s;
+    g.append(r, t, s);
+    g.onclick = () => { S.querySelectorAll("rect").forEach((x) => x.setAttribute("fill", "#fff")); r.setAttribute("fill", "#e3efe7"); $("#arch-out").textContent = b.t + ": " + b.d; };
+    S.append(g);
+  });
+})();
+
+// ---------- routes ----------
+const ROUTES = [
+  ["P", "GET", "/", "Welcome page (logged in → straight to chat)"], ["F", "GET/POST", "/signup", "Create an account (password hashed)"],
+  ["F", "GET/POST", "/login", "Log in"], ["P", "GET", "/logout", "Log out (clear the session)"],
+  ["F", "GET/POST", "/pets/new", "Add a pet + first health dates"], ["P", "GET", "/pets/switch/<id>", "Choose which pet the chat is about"],
+  ["P", "GET", "/chat, /chat/<id>", "The chat screen (new or an old chat)"], ["A", "POST", "/api/ask", "Question → streamed steps + answer (NDJSON)"],
+  ["A", "POST", "/api/chats/<id>/delete", "Delete a chat"], ["A", "POST", "/api/feedback", "👍 / 👎 on an answer"],
+  ["A", "POST", "/api/notes", "Save an answer to notes"], ["P", "GET", "/pets", "My pets: details, health, notes"],
+  ["F", "POST", "/pets/<id>/edit", "Edit a pet"], ["F", "POST", "/pets/<id>/photo", "Upload a photo (max 5 MB)"],
+  ["F", "POST", "/pets/<id>/delete", "Delete a pet (its records go too)"], ["F", "POST", "/pets/<id>/health", "Add a health record"],
+  ["F", "POST", "/health/<id>/delete", "Delete a health record"], ["F", "POST", "/notes/<id>/delete", "Delete a note"],
+  ["P", "GET", "/pets/<id>/report", "Printable vet report"], ["P", "GET", "/vets", "Find a vet (map)"],
+  ["P", "GET", "/developer", "Statistics, Inspect, Compare"], ["A", "POST", "/api/inspect", "All the details of one answer"],
+  ["A", "POST", "/api/compare/<name>", "Ask base / pets / rag model"], ["P", "GET", "/settings", "Settings page"],
+  ["F", "POST", "/settings/account", "Change name / email"], ["F", "POST", "/settings/password", "Change password"],
+  ["A", "POST", "/api/prefs", "Save preferences"], ["F", "POST", "/settings/delete", "Delete the account"],
+];
+let rtFilter = "all";
+["all", "P", "A", "F"].forEach((f) => { const b = document.createElement("button"); b.className = "btn ghost"; b.dataset.f = f; b.textContent = { all: "All (" + ROUTES.length + ")", P: "Pages", A: "APIs", F: "Form posts" }[f]; b.onclick = () => { rtFilter = f; drawRT(); }; $("#rt-btns").append(b); });
+function drawRT() {
+  $("#rt-btns").querySelectorAll("button").forEach((b) => (b.className = "btn" + (b.dataset.f === rtFilter ? "" : " ghost")));
+  const rows = ROUTES.filter((r) => rtFilter === "all" || r[0] === rtFilter);
+  $("#rt").innerHTML = `<table style="min-width:520px"><tr><th></th><th>Method</th><th>URL</th><th>What</th></tr>` + rows.map((r) =>
+    `<tr><td><span class="pill ${r[0] === "A" ? "b" : r[0] === "F" ? "o" : ""}">${r[0]}</span></td><td><code>${r[1]}</code></td><td><code>${r[2].replace(/</g, "&lt;")}</code></td><td>${r[3]}</td></tr>`).join("") + "</table>";
+}
+drawRT();
+
+// ---------- flow ----------
+const FLOW = [
+  ["chat.js", "The user types \"Brian chewed a lily leaf\" and presses send. chat.js shows the message, adds \"Boop is thinking…\", and sends POST /api/ask with {question, chat_id} (csrf.js adds the X-CSRFToken header)."],
+  ["server.py", "check_csrf() passes. @login_required passes. api_ask() saves the question in the messages table (a new chat is created and titled with the question if needed), finds the previous question for follow-ups, and starts the stream."],
+  ["assistant.py", "Not small talk. Not a follow-up. safety.check finds \"lily\" → ❌ Toxic for cats (\"can cause kidney failure\"). Step sent: \"Checked the safety list · Lilies: toxic\"."],
+  ["assistant.py", "\"Brian\" is the user's cat → the model question becomes \"my cat chewed a lily leaf\". Step sent: 'Replaced \"Brian\" with \"my cat\"'. It's on topic (pet words + a listed plant)."],
+  ["rag.py", "Hybrid search over ~67,000 sentences: word score + 0.6 × meaning score, source weights, right animal. Top 3 found, best from my fact sheet. Step sent: \"Searched … sentences · found 3\"."],
+  ["rag_chat.py", "Prompt: Context: [1] … [2] … [3] …\\nQuestion: my cat chewed a lily leaf\\nAnswer:  → my GPT (greedy, ≤ 80 tokens) copies [1]. Overlap ≥ 0.8 → a real model answer. complete() may add one advice sentence from a trusted source."],
+  ["assistant.py", "\"chewed\" + toxic plant → emergency: worried face + red \"Find a vet\" banner. Follow-up chip: \"What should I do if my cat ate lily?\"."],
+  ["server.py", "The answer, sources, mood, safety badge and steps are saved in messages (sources as JSON). The last NDJSON line goes to the browser."],
+  ["chat.js", "The step list folds into \"Thought for 12.4s ›\". The answer appears word by word with the ❌ badge, the [1] source marker, buttons and chips."],
+];
+let fl = 0;
+function drawFL() {
+  $("#fl-n").textContent = `step ${fl + 1} / ${FLOW.length}`;
+  $("#fl").innerHTML = `<div class="fade-in" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${FLOW.map((f, i) => `<span class="pill" style="background:${i === fl ? "#1f4d3a" : i < fl ? "#9fbcab" : "#ece7da"};color:${i <= fl ? "#fff" : "#7c887f"}">${f[0]}</span>`).join("")}</div>
+  <div class="fade-in" style="background:#fff;border:1px solid #d9d2c1;border-left:5px solid #e08a3c;border-radius:10px;padding:14px;font-size:15px"><b style="font-family:var(--mono);color:#1f4d3a">${FLOW[fl][0]}</b><br>${FLOW[fl][1].replace(/\\n/g, "\\n")}</div>`;
+}
+$("#fl-next").onclick = () => { fl = Math.min(FLOW.length - 1, fl + 1); drawFL(); };
+$("#fl-prev").onclick = () => { fl = Math.max(0, fl - 1); drawFL(); };
+drawFL();
+
+// ---------- streaming ----------
+const WIRE = [
+  ['{"step": "Checked the safety list", "detail": "Lilies: toxic"}', "Checked the safety list · Lilies: toxic"],
+  ['{"step": "Replaced \\"Brian\\" with \\"my cat\\"", "detail": "the model was never trained on pet names"}', "Replaced \"Brian\" with \"my cat\""],
+  ['{"step": "Searched 67,xxx sentences", "detail": "found 3, best match 92%"}', "Searched sentences · found 3"],
+  ['{"step": "Asking my GPT", "detail": "98.6M parameters, reading the 3 sentences"}', "Asking my GPT"],
+  ['{"step": "Checked the answer against the sources", "detail": "copied from source [1]"}', "Checked the answer · copied from [1]"],
+  ['{"chat_id": 12, "message": {"text": "Lilies are extremely toxic to cats…", "mood": "worried", ...}}', null],
+];
+let stTimer = null;
+$("#st-play").onclick = () => {
+  clearTimeout(stTimer); $("#st-wire").textContent = ""; let i = 0;
+  const chat = $("#st-chat"); chat.innerHTML = `<div style="text-align:right;margin-bottom:8px"><span class="pill">Brian chewed a lily leaf</span></div><b>Boop is thinking…</b><div id="st-steps"></div>`;
+  const go = () => {
+    const [line, label] = WIRE[i];
+    $("#st-wire").textContent += line + "\n";
+    if (label) { const d = document.createElement("div"); d.className = "fade-in"; d.textContent = "✓ " + label; $("#st-steps").append(d); }
+    else chat.innerHTML = `<div style="text-align:right;margin-bottom:8px"><span class="pill">Brian chewed a lily leaf</span></div><div class="fade-in"><span style="color:#7c887f;font-size:12px">Thought for 12.4s ›</span><br><span class="pill" style="background:#b91c1c;color:#fff">❌ Toxic: Lilies</span><br>Lilies are extremely toxic to cats… <sup>[1]</sup><div style="background:#fde8e8;border-radius:8px;padding:6px;margin-top:6px;font-size:12.5px">⚠️ This could be an emergency. <b>Find a vet</b></div></div>`;
+    if (++i < WIRE.length) stTimer = setTimeout(go, 900);
+  };
+  go();
+};
+
+// ---------- security ----------
+const SEC = {
+  "Stolen database": "Attack: someone gets a copy of boop.db.\nDefence: passwords are stored only as scrypt hashes with a random salt (generate_password_hash). Hashing is one-way, so the real passwords can't be read back, and the salt means two equal passwords look different.",
+  "CSRF": "Attack: a bad website makes your logged-in browser send POST /settings/delete to Boop (the browser adds your cookie automatically).\nDefence: every POST must carry a secret per-session token (hidden form field or X-CSRFToken header). The bad site can't read it, so check_csrf() refuses the request.",
+  "SQL injection": "Attack: typing  ' OR 1=1 --  into the email box to change the SQL.\nDefence: every query uses ? placeholders: execute(\"... WHERE email = ?\", (email,)). The input is always treated as data.",
+  "XSS (script injection)": "Attack: a pet named <script>steal()<\/script>.\nDefence: Jinja escapes every {{ value }} automatically, and chat.js uses textContent (never innerHTML) for typed text, so it shows as text and never runs.",
+  "Stolen cookie": "Attack: JavaScript on the page reads the login cookie.\nDefence: SESSION_COOKIE_HTTPONLY = True (JavaScript can't read it), Secure on the server (only sent over https), SameSite. The cookie is signed with a secret key from an environment variable, so it can't be forged; the key is never on GitHub.",
+  "Huge upload": "Attack: uploading a 2 GB 'photo' to fill the disk.\nDefence: MAX_CONTENT_LENGTH = 5 MB. Bigger requests are refused with error 413 and a friendly page.",
+  "Someone else's data": "Attack: changing the URL to /pets/7/delete for another user's pet.\nDefence: own_pet() / own_message() check that the row belongs to session['user_id'] before doing anything, and @login_required blocks logged-out users.",
+};
+Object.keys(SEC).forEach((k) => { const b = document.createElement("button"); b.className = "btn ghost"; b.textContent = k; b.onclick = () => showSec(k); $("#sec-btns").append(b); });
+function showSec(k) { $("#sec-btns").querySelectorAll("button").forEach((b) => (b.className = "btn" + (b.textContent === k ? "" : " ghost"))); $("#sec-out").textContent = SEC[k]; }
+showSec("CSRF");
+</script>
+</body></html>

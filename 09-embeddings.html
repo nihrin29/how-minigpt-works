@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My embedding model · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 2 · Chapter 9</div>
+<h1>My embedding model (meaning search)</h1>
+<p class="lead">TF-IDF only finds sentences that share <b>words</b> with the question. But owners use their own words: "my cat fell from the 5th floor" should find "cats are often injured in falls from balconies". So I trained a second copy of my GPT to turn any sentence into <b>768 numbers that describe its meaning</b>. Sentences with similar meaning get similar numbers.</p>
+
+<h2>1. What is an embedding?</h2>
+<p>An <b>embedding</b> is a list of numbers (a vector) that stands for a piece of text. Here it's 768 numbers, the same size as my GPT's hidden size. The idea: put every sentence as a point in a 768-dimensional space so that <b>sentences that mean the same thing are close together</b>.</p>
+<div class="analogy">Think of a library where books aren't sorted by title but by topic: all the books about cat poisoning sit on one shelf, even if one says "toxic" and another says "poisonous". To find a book, you walk to the right shelf, not search for an exact word.</div>
+<div class="widget">
+  <div class="wtitle">A meaning map (768 dimensions squeezed into 2)</div>
+  <div class="whint">Pick a question. The search finds the sentences closest to it in meaning, even when they share no words. Toggle "before training" to see the base GPT's messy map.</div>
+  <div class="controls">
+    <select id="mq"></select>
+    <button class="btn" id="m-after">After training</button><button class="btn ghost" id="m-before">Before training</button>
+  </div>
+  <svg id="map" viewBox="0 0 640 360" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="m-out"></div>
+</div>
+
+<h2>2. Cosine similarity: how close are two meanings?</h2>
+<p>To compare two embeddings we measure the <b>angle</b> between them. <b>Cosine similarity</b> = cos(angle): 1 means the same direction (same meaning), 0 means unrelated, −1 means opposite.</p>
+<pre class="code">cos(a, b) = (a · b) / (|a| × |b|)</pre>
+<p>Trick: if every vector is first scaled to <b>length 1</b> (called <b>normalising</b>), then |a| = |b| = 1 and cosine similarity is just the <b>dot product</b> a · b. That's why my code calls <code>F.normalize</code>: comparing a question with all ~67,000 library sentences becomes one matrix multiplication.</p>
+<div class="widget">
+  <div class="wtitle">Cosine similarity of two arrows</div>
+  <div class="whint">Drag the sliders to turn the arrows. Watch the cosine change with the angle.</div>
+  <div class="controls">
+    <label>arrow A angle <input type="range" id="angA" min="0" max="360" value="30"></label>
+    <label>arrow B angle <input type="range" id="angB" min="0" max="360" value="70"></label>
+  </div>
+  <svg id="cos" viewBox="0 0 640 230" width="100%" style="max-width:640px"></svg>
+</div>
+<div class="term"><b>In my project:</b> two unrelated sentences usually score around <b>0.3</b>, not 0. That's why the hybrid formula only counts the part above 0.3: <code>0.6 × max(0, cos − 0.3)</code>.</div>
+
+<h2>3. From a GPT to an embedding: mean pooling</h2>
+<p>My GPT already turns each token into a 768-number vector after its 13 blocks (it uses them to predict the next token). To get <b>one</b> vector for the whole sentence, I take the <b>average</b> of all its token vectors. This is called <b>mean pooling</b>. Then I normalise it to length 1.</p>
+<div class="widget">
+  <div class="wtitle">Mean pooling, shown with 4 numbers instead of 768</div>
+  <div class="whint">Each token leaves the last layer with its own vector. Padding (added so all sentences in a batch are the same length) is skipped by the mask.</div>
+  <div class="controls"><button class="btn" id="pool-go">Pool and normalise</button></div>
+  <div id="pool" style="overflow-x:auto"></div>
+  <div class="out" id="pool-out"></div>
+</div>
+<div class="file">embed.py · embed</div>
+<pre class="code">def embed(model, idx, mask):
+    T = idx.shape[1]
+    x = model.token_embedding_table(idx) + model.position_embedding_table(torch.arange(T, device=idx.device))
+    h = model.ln_f(model.blocks(x)).float()                    # (B, T, 768): one vector per token
+    v = (h * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
+    return F.normalize(v, dim=-1)</pre>
+<ul class="explain">
+  <li><code>token + position</code><span>Exactly the start of my GPT's forward pass: token embedding plus position embedding.</span></li>
+  <li><code>model.blocks(x)</code><span>Run all 13 Transformer blocks.</span></li>
+  <li><code>model.ln_f(...)</code><span>The final LayerNorm. We stop here: <b>no lm_head</b>, because we want meaning vectors, not next-token scores.</span></li>
+  <li><code>h * mask[..., None]</code><span>Set padding positions to zero (mask is 1 for real tokens, 0 for padding).</span></li>
+  <li><code>.sum(1) / mask.sum(1)</code><span>Average over the real tokens only = mean pooling. Shape becomes (B, 768).</span></li>
+  <li><code>F.normalize</code><span>Scale to length 1, so dot product = cosine similarity.</span></li>
+</ul>
+<div class="term"><b>Why padding on the right is safe:</b> attention is causal (each token only looks back), so real tokens never see the padding after them. Their vectors are the same as without padding.</div>
+<div class="term"><b>MAX_LEN = 64:</b> sentences and questions are cut at 64 tokens. Library sentences are short (6–45 words), so almost nothing is lost.</div>
+
+<h2>4. Training it: contrastive learning</h2>
+<p>The base GPT was never trained to put similar meanings close together, so out of the box it only found the right sentence first <b>20.8%</b> of the time. I trained it with <b>contrastive learning</b>: show it pairs (question, the sentence that answers it) and teach it to pull each pair <b>together</b> and push wrong pairs <b>apart</b>.</p>
+<p>The clever part is <b>in-batch negatives</b>: in a batch of 128 pairs, each question has 1 right sentence and <b>127 wrong ones for free</b> (the other pairs' sentences). So every question becomes a 128-way multiple-choice test, trained with the normal <b>cross-entropy loss</b>.</p>
+<div class="widget">
+  <div class="wtitle">The 128 × 128 similarity matrix (shown as 6 × 6)</div>
+  <div class="whint">Row = question, column = sentence. The right answers are on the diagonal. Move "training" to see the diagonal light up; move temperature to see how it sharpens the probabilities.</div>
+  <div class="controls">
+    <label>training <input type="range" id="tr" min="0" max="100" value="0"><b id="trv"></b></label>
+    <label>temperature <input type="range" id="tt" min="0.02" max="1" step="0.01" value="0.05"><b id="ttv"></b></label>
+  </div>
+  <svg id="mat" viewBox="0 0 640 380" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="mat-out"></div>
+</div>
+<div class="file">embed.py · one training step</div>
+<pre class="code">qi, qm = batch_ids(tok, [r["q"] for r in batch], device)
+ai, am = batch_ids(tok, [r["a"] for r in batch], device)
+with torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
+    q, a = embed(model, qi, qm), embed(model, ai, am)
+sims = (q @ a.T) / args.temperature
+labels = torch.arange(len(batch), device=device)
+loss = (F.cross_entropy(sims, labels) + F.cross_entropy(sims.T, labels)) / 2   # both directions
+opt.zero_grad(set_to_none=True)
+scaler.scale(loss).backward()
+scaler.unscale_(opt)
+torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+scaler.step(opt)
+scaler.update()</pre>
+<ul class="explain">
+  <li><code>batch_ids(...)</code><span>Tokenise 128 questions and 128 sentences, pad them, and make the masks.</span></li>
+  <li><code>q, a = embed(...)</code><span>128 question vectors and 128 sentence vectors, each 768 numbers, length 1.</span></li>
+  <li><code>q @ a.T</code><span>Every question against every sentence: a 128 × 128 matrix of cosine similarities.</span></li>
+  <li><code>/ temperature</code><span>Divide by 0.05 (= multiply by 20). Cosines are between −1 and 1, too close together for softmax; this spreads them out so the model gets a strong signal.</span></li>
+  <li><code>labels = 0,1,2,…</code><span>Question i's right answer is sentence i: the diagonal.</span></li>
+  <li><code>cross_entropy(sims, labels)</code><span>For each question: "pick the right sentence out of 128".</span></li>
+  <li><code>+ cross_entropy(sims.T, …)</code><span>And the other way: for each sentence, pick the right question. Averaging both is called a <b>symmetric</b> loss (like CLIP).</span></li>
+  <li><code>scaler / clip_grad_norm_</code><span>The same mixed precision and gradient clipping as pretraining.</span></li>
+</ul>
+<div class="term"><b>Dropout during training</b> (<code>model.train()</code>): the model sees a slightly different version of each sentence every time, which helps the vectors generalise. This trick comes from a method called SimCSE.</div>
+
+<h2>5. The training data</h2>
+<p><code>make_embed_data.py</code> built (question → answer sentence) pairs from open datasets I already had:</p>
+<table>
+  <tr><th>Source</th><th>Pair</th></tr>
+  <tr><td>My RAG v4 examples</td><td>pet question → the correct context sentence (no "not found" ones)</td></tr>
+  <tr><td>SQuAD (up to 40,000)</td><td>Wikipedia question → the sentence containing the answer</td></tr>
+  <tr><td>Big Red Bark Chat</td><td>real owner question → one useful sentence from the vet answer</td></tr>
+  <tr><td>Pets Stack Exchange</td><td>real owner question → first useful sentence of the best answer</td></tr>
+</table>
+<p>Duplicates removed, shuffled, <b>1,000 pairs kept aside</b> for testing, leaving <b>68,679 training pairs</b>. Friendly phrases with no information ("It sounds like…", "I'm so sorry…") were filtered out.</p>
+<table>
+  <tr><th>Setting</th><th>Value</th><th>Why</th></tr>
+  <tr><td>Starts from</td><td>out/rag/ckpt.pt</td><td>already understands pet questions and English</td></tr>
+  <tr><td>Batch size</td><td>128</td><td>more in-batch negatives = harder test = better vectors</td></tr>
+  <tr><td>Temperature</td><td>0.05</td><td>sharpens the softmax (standard value)</td></tr>
+  <tr><td>Learning rate</td><td>3e-5, warm-up 100 steps, cosine</td><td>small, to adjust gently</td></tr>
+  <tr><td>Epochs / steps</td><td>2 / 1,073</td><td>68,679 × 2 ÷ 128 = 1,073</td></tr>
+  <tr><td>Optimizer</td><td>AdamW, weight decay 0.01</td><td></td></tr>
+</table>
+
+<h2>6. The result</h2>
+<p>The test: for each of the 1,000 held-out questions, rank all 1,000 test sentences. Is its own sentence #1? In the top 5?</p>
+<div class="widget">
+  <div class="wtitle">Retrieval accuracy before and after</div>
+  <svg id="acc" viewBox="0 0 640 210" width="100%" style="max-width:640px"></svg>
+</div>
+<div class="file">embed.py · retrieval_accuracy</div>
+<pre class="code">q = embed_texts(model, tok, [p["q"] for p in dev], device)
+a = embed_texts(model, tok, [p["a"] for p in dev], device)
+rank = (q @ a.T).argsort(dim=1, descending=True)
+target = torch.arange(len(dev))[:, None]
+top1 = (rank[:, :1] == target).any(1).float().mean()
+top5 = (rank[:, :5] == target).any(1).float().mean()</pre>
+<ul class="explain">
+  <li><code>q @ a.T</code><span>1,000 × 1,000 similarities.</span></li>
+  <li><code>argsort(descending)</code><span>For each question, sentence numbers from most to least similar.</span></li>
+  <li><code>rank[:, :1] == target</code><span>Is question i's own sentence (number i) first? <code>:5</code> = in the first five?</span></li>
+</ul>
+
+<h2>7. Using it in Boop</h2>
+<ol>
+  <li><b>Once, on Kaggle:</b> <code>python embed.py library</code> embeds every library sentence and saves them to <code>out/embed/library.pt</code> (stored as float16 to halve the size).</li>
+  <li><b>When the app starts:</b> it loads those vectors. Sentences added later (new fact-sheet lines) are embedded once and saved back.</li>
+  <li><b>For each question:</b> only the question is embedded (one forward pass), after <b>query cleaning</b> removes ages, numbers and names ("My Boston terrier Lily ate two grapes" → "My terrier ate two grapes"), which otherwise pull the search toward sentences about ages or flowers.</li>
+  <li>The question vector is multiplied with all library vectors → cosine with every sentence. The top 100 join the word-search matches as candidates.</li>
+</ol>
+<div class="file">rag.py · HybridRetriever</div>
+<pre class="code">def meaning_scores(self, question):
+    q = self.embed_texts(self.embed_model, self.embed_tok, [clean_for_meaning(question)], self.device)[0]
+    return self.vectors @ q                                # cosine similarity with every library sentence
+
+def search(self, question, k=3, prefer_articles=True):
+    word = self.word_scores(question)
+    meaning = self.meaning_scores(question)
+    candidates = set(word) | set(meaning.topk(100).indices.tolist())
+    scores = {i: word.get(i, 0.0) + self.MEANING_WEIGHT * max(0.0, float(meaning[i]) - self.UNRELATED)
+              for i in candidates}
+    return self.top(self.adjust(question, scores, prefer_articles), k)</pre>
+<div class="mine">So Boop runs <b>two copies of my GPT</b>: the embedding model (finds the sentences) and the answer model (reads them and writes the answer). Both are 98.6 M parameters. If the embedding files are missing, <code>make_retriever</code> falls back to word search only, so the app still works.</div>
+<div class="term"><b>Why not just use words or just meaning?</b> Words are best for exact names (xylitol, permethrin, garlic); meaning is best for paraphrases. Together they scored <b>24/26</b> on my checklist, versus 17/26 with words only.</div>
+
+<div class="viva">
+  <div class="q">What is an embedding?</div>A vector (here 768 numbers) that represents a text's meaning, so similar meanings are close in that space.
+  <div class="q">How do you get one vector from your GPT?</div>Run the sentence through the 13 blocks and final LayerNorm, average the token vectors (mean pooling, ignoring padding), then normalise to length 1.
+  <div class="q">What is contrastive learning?</div>Training on positive pairs so matching pairs get high similarity and non-matching pairs low. I used in-batch negatives: 128 pairs per batch, each question must pick its own sentence out of 128, with cross-entropy loss.
+  <div class="q">Why the temperature 0.05?</div>Cosines lie in [−1, 1]; dividing by 0.05 stretches them to [−20, 20] so the softmax can become confident and the gradients are strong.
+  <div class="q">Why normalise?</div>Then cosine similarity is just a dot product, so comparing one question with 67,000 sentences is a single matrix multiplication.
+  <div class="q">How much did it improve?</div>Top-1 retrieval 20.8% → 72.2%, top-5 32.1% → 86.8% on 1,000 held-out pairs.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- meaning map ----------
+const SENTS = [
+  { t: "Cats are often injured in falls from balconies.", g: 0, a: [80, 90], b: [400, 250] },
+  { t: "High-rise syndrome: cats falling from windows.", g: 0, a: [110, 55], b: [150, 300] },
+  { t: "Garlic and onions damage a dog's red blood cells.", g: 1, a: [380, 70], b: [200, 120] },
+  { t: "Allium plants are toxic to cats and dogs.", g: 1, a: [410, 115], b: [420, 80] },
+  { t: "Brush your dog's teeth a few times a week.", g: 2, a: [140, 280], b: [380, 70] },
+  { t: "Dental disease is common in older pets.", g: 2, a: [190, 310], b: [90, 180] },
+  { t: "Lilies cause kidney failure in cats.", g: 3, a: [380, 290], b: [300, 330] },
+  { t: "Even lily pollen is dangerous for a cat.", g: 3, a: [410, 250], b: [420, 180] },
+];
+const QS = [
+  { t: "My cat fell from the 5th floor", g: 0, a: [120, 125], b: [330, 200] },
+  { t: "Is it safe to give my dog food with onion?", g: 1, a: [395, 150], b: [260, 230] },
+  { t: "How do I keep my puppy's mouth clean?", g: 2, a: [175, 255], b: [430, 150] },
+  { t: "Are lilies poisonous to cats?", g: 3, a: [400, 220], b: [180, 220] },
+];
+const COLORS = ["#c2410c", "#2d6a4f", "#1d4ed8", "#7c3aed"];
+let mapAfter = true;
+const mq = $("#mq"); QS.forEach((q, i) => mq.append(new Option(q.t, i)));
+function drawMap() {
+  $("#m-after").className = "btn" + (mapAfter ? "" : " ghost");
+  $("#m-before").className = "btn" + (mapAfter ? " ghost" : "");
+  const q = QS[+mq.value], key = mapAfter ? "a" : "b", S = $("#map"); S.innerHTML = "";
+  const qp = q[key];
+  const d = SENTS.map((s) => Math.hypot(s[key][0] - qp[0], s[key][1] - qp[1]));
+  const order = d.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]);
+  order.slice(0, 2).forEach(([, i]) => {
+    const p = SENTS[i][key];
+    S.append(svgEl("line", { x1: qp[0], y1: qp[1], x2: p[0], y2: p[1], stroke: "#e08a3c", "stroke-width": 2.5, class: "flowline" }));
+  });
+  SENTS.forEach((s) => {
+    const [x, y] = s[key];
+    S.append(svgEl("circle", { cx: x, cy: y, r: 8, fill: COLORS[s.g], opacity: 0.85 }));
+    const t = svgEl("text", { x: x + 12, y: y + 4, "font-size": 11, fill: "#33403a" }); t.textContent = s.t.length > 30 ? s.t.slice(0, 29) + "…" : s.t; S.append(t);
+  });
+  S.append(svgEl("rect", { x: qp[0] - 9, y: qp[1] - 9, width: 18, height: 18, rx: 3, fill: "#fff", stroke: "#1f4d3a", "stroke-width": 3 }));
+  const lab = svgEl("text", { x: qp[0] - 26, y: qp[1] + 26, "font-size": 12, "font-weight": 700, fill: "#1f4d3a" }); lab.textContent = "question"; S.append(lab);
+  const top = order.slice(0, 2).map(([, i]) => SENTS[i]);
+  const right = top.filter((s) => s.g === q.g).length;
+  $("#m-out").textContent = `Closest 2 sentences:\n  1. ${top[0].t}\n  2. ${top[1].t}\n` +
+    (mapAfter ? `${right}/2 are about the right topic, though they share few words with the question.`
+              : `${right}/2 right. Before contrastive training the base GPT's vectors aren't organised by meaning, so the nearest points are often wrong.`);
+}
+mq.onchange = drawMap; $("#m-after").onclick = () => { mapAfter = true; drawMap(); }; $("#m-before").onclick = () => { mapAfter = false; drawMap(); };
+drawMap();
+
+// ---------- cosine ----------
+function drawCos() {
+  const A = +$("#angA").value, B = +$("#angB").value, S = $("#cos"); S.innerHTML = "";
+  const cx = 130, cy = 115, R = 90, rad = (d) => (d * Math.PI) / 180;
+  S.append(svgEl("circle", { cx, cy, r: R, fill: "none", stroke: "#d9d2c1", "stroke-dasharray": "4 4" }));
+  [[A, "#1f4d3a", "A"], [B, "#c2410c", "B"]].forEach(([ang, col, n]) => {
+    const x = cx + R * Math.cos(rad(ang)), y = cy - R * Math.sin(rad(ang));
+    S.append(svgEl("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: col, "stroke-width": 4, "stroke-linecap": "round" }));
+    const t = svgEl("text", { x: x + (x > cx ? 6 : -16), y: y + (y > cy ? 14 : -4), "font-size": 14, "font-weight": 700, fill: col }); t.textContent = n; S.append(t);
+  });
+  let diff = Math.abs(A - B) % 360; if (diff > 180) diff = 360 - diff;
+  const c = Math.cos(rad(diff));
+  const lines = [`angle between them: ${diff}°`, `cosine similarity: ${c.toFixed(3)}`,
+    c > 0.8 ? "→ very similar meaning" : c > 0.3 ? "→ somewhat related" : c > -0.3 ? "→ unrelated" : "→ opposite directions"];
+  lines.forEach((l, i) => { const t = svgEl("text", { x: 280, y: 80 + i * 30, "font-size": i === 1 ? 20 : 15, "font-weight": i === 1 ? 700 : 400, fill: "#1f2a24" }); t.textContent = l; S.append(t); });
+  S.append(svgEl("rect", { x: 280, y: 180, width: 300, height: 12, rx: 6, fill: "#ece7da" }));
+  S.append(svgEl("rect", { x: 280 + 150, y: 180, width: Math.abs(c) * 150, height: 12, rx: 6, fill: c >= 0 ? "#2d6a4f" : "#b91c1c", transform: c < 0 ? `translate(${-Math.abs(c) * 150},0)` : "" }));
+  const z = svgEl("text", { x: 426, y: 212, "font-size": 11, fill: "#7c887f" }); z.textContent = "−1        0        +1"; z.setAttribute("x", 395); S.append(z);
+}
+["#angA", "#angB"].forEach((s) => $(s).addEventListener("input", drawCos)); drawCos();
+
+// ---------- mean pooling ----------
+const toks = [["Garlic", [0.8, -0.2, 0.5, 0.1]], [" is", [0.1, 0.3, -0.1, 0.2]], [" toxic", [0.9, -0.5, 0.3, 0.4]], [" to", [0.0, 0.2, 0.1, 0.1]], [" dogs", [0.6, 0.4, 0.7, -0.2]], ["(pad)", [0.3, 0.3, 0.3, 0.3]], ["(pad)", [0.3, 0.3, 0.3, 0.3]]];
+function drawPool(done) {
+  let h = `<table style="min-width:520px"><tr><th>token</th><th>mask</th><th>vector (4 of 768 numbers)</th></tr>`;
+  toks.forEach(([t, v]) => { const m = t === "(pad)" ? 0 : 1;
+    h += `<tr style="opacity:${m ? 1 : 0.45}"><td><code>${t}</code></td><td>${m}</td><td><code>[${v.map((x) => x.toFixed(2)).join(", ")}]</code></td></tr>`; });
+  if (done) {
+    const real = toks.filter(([t]) => t !== "(pad)").map(([, v]) => v);
+    const avg = [0, 1, 2, 3].map((k) => real.reduce((s, v) => s + v[k], 0) / real.length);
+    const len = Math.hypot(...avg), n = avg.map((x) => x / len);
+    h += `<tr class="fade-in" style="background:#e3efe7"><td><b>average</b></td><td>÷ 5</td><td><code>[${avg.map((x) => x.toFixed(2)).join(", ")}]</code></td></tr>`;
+    h += `<tr class="fade-in" style="background:#d4e8db"><td><b>normalised</b></td><td>÷ ${len.toFixed(2)}</td><td><code>[${n.map((x) => x.toFixed(2)).join(", ")}]</code> length 1</td></tr>`;
+    $("#pool-out").textContent = `Sum the 5 real token vectors, divide by 5 (the padding rows are multiplied by mask 0, so they add nothing).\nThen divide by the vector's length (${len.toFixed(2)}) so its length becomes exactly 1. This is the sentence's embedding.`;
+  } else $("#pool-out").textContent = "Press the button.";
+  $("#pool").innerHTML = h + "</table>";
+}
+$("#pool-go").onclick = () => drawPool(true); drawPool(false);
+
+// ---------- similarity matrix ----------
+const QN = ["dog ate grapes", "cat fell", "lily toxic?", "brush teeth", "flea meds", "rabbit diet"];
+const AN = ["grapes→kidneys", "falls injure", "lilies→kidneys", "dental care", "flea control", "hay for rabbits"];
+const noise = [[0, .35, .45, .1, .2, .15], [.3, 0, .2, .1, .15, .25], [.5, .2, 0, .15, .3, .2], [.1, .15, .1, 0, .3, .2], [.2, .1, .25, .3, 0, .2], [.15, .2, .1, .2, .15, 0]];
+function drawMat() {
+  const p = +$("#tr").value / 100, T = +$("#tt").value;
+  $("#trv").textContent = p === 0 ? "start (base GPT)" : p === 1 ? "done" : Math.round(p * 100) + "%";
+  $("#ttv").textContent = T.toFixed(2);
+  const sim = QN.map((_, i) => AN.map((_, j) => (i === j ? 0.42 + 0.43 * p : 0.32 + noise[i][j] * 0.35 * (1 - p) + noise[i][j] * 0.05 - 0.02 * p)));
+  const S = $("#mat"); S.innerHTML = ""; const x0 = 120, y0 = 100, c = 46;
+  AN.forEach((a, j) => { const t = svgEl("text", { x: x0 + j * c + c / 2, y: y0 - 8, "font-size": 10, "text-anchor": "start", transform: `rotate(-40 ${x0 + j * c + c / 2} ${y0 - 8})`, fill: "#33403a" }); t.textContent = a; S.append(t); });
+  let loss = 0, acc = 0;
+  sim.forEach((row, i) => {
+    const t = svgEl("text", { x: x0 - 6, y: y0 + i * c + c / 2 + 4, "font-size": 11, "text-anchor": "end", fill: "#33403a" }); t.textContent = QN[i]; S.append(t);
+    const pr = softmax(row, T); loss += -Math.log(pr[i]); if (row.indexOf(Math.max(...row)) === i) acc++;
+    row.forEach((v, j) => {
+      const k = Math.max(0, Math.min(1, (v - 0.25) / 0.65));
+      S.append(svgEl("rect", { x: x0 + j * c, y: y0 + i * c, width: c - 3, height: c - 3, rx: 5, fill: `rgb(${Math.round(245 - 214 * k)},${Math.round(240 - 163 * k)},${Math.round(228 - 170 * k)})`, stroke: i === j ? "#e08a3c" : "none", "stroke-width": 2.5 }));
+      const n = svgEl("text", { x: x0 + j * c + c / 2 - 1, y: y0 + i * c + c / 2 + 4, "font-size": 11, "text-anchor": "middle", fill: k > 0.55 ? "#fff" : "#1f2a24" }); n.textContent = v.toFixed(2); S.append(n);
+    });
+    const pt = svgEl("text", { x: x0 + 6 * c + 12, y: y0 + i * c + c / 2 + 4, "font-size": 12, fill: "#1f4d3a", "font-weight": 600 }); pt.textContent = `P(right) = ${(pr[i] * 100).toFixed(0)}%`; S.append(pt);
+  });
+  $("#mat-out").textContent = `cosines ÷ temperature ${T.toFixed(2)} → softmax per row → loss = average −log P(right)\nloss = ${(loss / 6).toFixed(3)}   ·   right sentence ranked #1 for ${acc}/6 questions\n` +
+    (T > 0.3 ? "High temperature: even a clear winner gets a small probability, so the training signal is weak." : "Low temperature: small cosine differences become big probability differences.");
+}
+["#tr", "#tt"].forEach((s) => $(s).addEventListener("input", drawMat)); drawMat();
+
+// ---------- accuracy bars ----------
+(function () {
+  const S = $("#acc"), data = [["Top-1 before", 20.8, "#9fbcab"], ["Top-1 after", 72.2, "#1f4d3a"], ["Top-5 before", 32.1, "#9fbcab"], ["Top-5 after", 86.8, "#1f4d3a"]];
+  data.forEach(([l, v, col], i) => {
+    const y = 15 + i * 46;
+    const t = svgEl("text", { x: 120, y: y + 20, "text-anchor": "end", "font-size": 13, "font-weight": 600 }); t.textContent = l; S.append(t);
+    const r = svgEl("rect", { x: 130, y, width: 0, height: 30, rx: 6, fill: col }); S.append(r);
+    const vt = svgEl("text", { x: 136, y: y + 20, "font-size": 13, "font-weight": 700 }); vt.textContent = v + "%"; S.append(vt);
+    setTimeout(() => { r.style.transition = "width 1s ease"; r.setAttribute("width", v * 4.6); vt.setAttribute("x", 136 + v * 4.6); vt.style.transition = "x 1s"; }, 200 + i * 250);
+  });
+})();
+</script>
+</body></html>

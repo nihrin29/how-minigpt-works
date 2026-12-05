@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practice quiz · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css">
+<style>
+  .qcard { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin: 14px 0; }
+  .qcard .qmeta { font: 600 12px var(--sans); color: var(--ink-3); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
+  .qcard .qtext { font-weight: 700; font-size: 17px; margin-bottom: 12px; }
+  .opt { display: block; width: 100%; text-align: left; font: 15px var(--sans); background: #fff; border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 7px 0; cursor: pointer; color: var(--ink); }
+  .opt:hover:not(:disabled) { border-color: var(--green); }
+  .opt.right { background: #e3efe7; border-color: #2d6a4f; font-weight: 600; }
+  .opt.wrong { background: #fde8e8; border-color: #b91c1c; }
+  .opt:disabled { cursor: default; }
+  .why { margin-top: 10px; font-size: 14.5px; background: var(--blue-soft); border-radius: 10px; padding: 10px 14px; }
+  .scorebar { position: sticky; top: 0; z-index: 5; background: var(--bg, #faf6ee); padding: 10px 0; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .scorebar .big { font: 700 22px var(--serif); color: var(--green); }
+  .tabs { display: flex; gap: 8px; margin: 10px 0 18px; flex-wrap: wrap; }
+  .ans { display: none; margin-top: 10px; background: var(--green-soft); border-left: 5px solid var(--green); border-radius: 10px; padding: 12px 14px; font-size: 15px; }
+  .ans.show { display: block; }
+  .know { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink-2); margin-left: 12px; }
+  select { font: 15px var(--sans); padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+</style></head>
+<body><main>
+
+<div class="kicker">Extra · Practice</div>
+<h1>Practice quiz</h1>
+<p class="lead">Test yourself before the viva. <b id="n-mcq"></b> multiple-choice questions with explanations, and <b id="n-open"></b> questions the teacher might ask out loud, with model answers. Every fact comes from my own project.</p>
+
+<div class="tabs">
+  <button class="btn" id="tab-mcq">Multiple choice</button>
+  <button class="btn ghost" id="tab-open">Teacher questions</button>
+</div>
+
+<!-- ---------- MCQ ---------- -->
+<section id="sec-mcq">
+  <div class="controls">
+    <label>Topic <select id="m-topic"></select></label>
+    <label>Questions <select id="m-count"><option value="10">10</option><option value="20" selected>20</option><option value="40">40</option><option value="all">All</option></select></label>
+    <button class="btn" id="m-start">New quiz</button>
+    <button class="btn ghost" id="m-wrong">Retry my mistakes</button>
+  </div>
+  <div class="scorebar"><span class="big" id="m-score">0 / 0</span><span id="m-left"></span><span id="m-msg" style="color:var(--ink-3)"></span></div>
+  <div id="m-list"></div>
+</section>
+
+<!-- ---------- open questions ---------- -->
+<section id="sec-open" style="display:none">
+  <div class="controls">
+    <label>Topic <select id="o-topic"></select></label>
+    <label><input type="checkbox" id="o-hide"> Hide the ones I know</label>
+    <button class="btn" id="o-random">Random question</button>
+    <button class="btn ghost" id="o-showall">Show all answers</button>
+  </div>
+  <div class="scorebar"><span class="big" id="o-known">0</span><span>marked "I know this" (saved in this browser)</span></div>
+  <div class="whint" style="margin-top:10px">Try to answer out loud first, then press "Show answer". Tick "I know this" when you can say it confidently.</div>
+  <div id="o-list"></div>
+</section>
+
+</main>
+<script src="js/common.js"></script>
+<script src="js/quiz-data.js"></script>
+<script>
+$("#n-mcq").textContent = MCQ.length; $("#n-open").textContent = OPEN.length;
+const topicOptions = (sel, list) => {
+  sel.append(new Option("All topics", "all"));
+  Object.entries(TOPICS).forEach(([k, v]) => { const n = list.filter((x) => x.t === k).length; if (n) sel.append(new Option(`${v} (${n})`, k)); });
+};
+topicOptions($("#m-topic"), MCQ); topicOptions($("#o-topic"), OPEN);
+
+// ---------- tabs ----------
+function tab(which) {
+  $("#tab-mcq").className = "btn" + (which === "mcq" ? "" : " ghost");
+  $("#tab-open").className = "btn" + (which === "open" ? "" : " ghost");
+  $("#sec-mcq").style.display = which === "mcq" ? "" : "none";
+  $("#sec-open").style.display = which === "open" ? "" : "none";
+}
+$("#tab-mcq").onclick = () => tab("mcq"); $("#tab-open").onclick = () => tab("open");
+
+// ---------- MCQ ----------
+const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+let quiz = [], right = 0, done = 0;
+const mistakes = new Set(JSON.parse(localStorage.getItem("quiz-mistakes") || "[]"));
+const saveMistakes = () => localStorage.setItem("quiz-mistakes", JSON.stringify([...mistakes]));
+
+function startQuiz(pool) {
+  const n = $("#m-count").value;
+  quiz = shuffle(pool); if (n !== "all") quiz = quiz.slice(0, +n);
+  right = 0; done = 0; renderQuiz();
+}
+function updateScore() {
+  $("#m-score").textContent = `${right} / ${done}`;
+  $("#m-left").textContent = `${quiz.length - done} left`;
+  $("#m-msg").textContent = done === quiz.length && quiz.length ? (right / done >= 0.9 ? "Excellent! You're ready for this part." : right / done >= 0.7 ? "Good. Review the explanations of the ones you missed." : "Re-read those chapters, then press \"Retry my mistakes\".") : "";
+}
+function renderQuiz() {
+  const L = $("#m-list"); L.innerHTML = "";
+  quiz.forEach((item, qi) => {
+    const id = MCQ.indexOf(item);
+    const card = document.createElement("div"); card.className = "qcard fade-in";
+    card.innerHTML = `<div class="qmeta">${qi + 1}. ${TOPICS[item.t]}</div><div class="qtext"></div>`;
+    card.querySelector(".qtext").textContent = item.q;
+    const order = shuffle(item.o.map((_, i) => i));
+    order.forEach((oi, k) => {
+      const b = document.createElement("button"); b.className = "opt"; b.textContent = "ABCD"[k] + ".  " + item.o[oi];
+      b.onclick = () => {
+        card.querySelectorAll(".opt").forEach((x) => (x.disabled = true));
+        const ok = oi === item.a;
+        b.classList.add(ok ? "right" : "wrong");
+        if (!ok) card.querySelectorAll(".opt")[order.indexOf(item.a)].classList.add("right");
+        const w = document.createElement("div"); w.className = "why"; w.textContent = (ok ? "✓ Correct. " : "✗ Not quite. ") + item.e; card.append(w);
+        done++; if (ok) { right++; mistakes.delete(id); } else mistakes.add(id);
+        saveMistakes(); updateScore();
+      };
+      card.append(b);
+    });
+    L.append(card);
+  });
+  updateScore();
+}
+const pool = () => MCQ.filter((x) => $("#m-topic").value === "all" || x.t === $("#m-topic").value);
+$("#m-start").onclick = () => startQuiz(pool());
+$("#m-topic").onchange = () => startQuiz(pool());
+$("#m-count").onchange = () => startQuiz(pool());
+$("#m-wrong").onclick = () => {
+  const p = [...mistakes].map((i) => MCQ[i]).filter(Boolean);
+  if (!p.length) { $("#m-msg").textContent = "No saved mistakes yet. 🎉"; return; }
+  quiz = shuffle(p); right = 0; done = 0; renderQuiz();
+};
+startQuiz(pool());
+
+// ---------- open questions ----------
+const known = new Set(JSON.parse(localStorage.getItem("quiz-known") || "[]"));
+function renderOpen() {
+  const L = $("#o-list"); L.innerHTML = "";
+  const t = $("#o-topic").value, hide = $("#o-hide").checked;
+  OPEN.forEach((item, i) => {
+    if (t !== "all" && item.t !== t) return;
+    if (hide && known.has(i)) return;
+    const card = document.createElement("div"); card.className = "qcard"; card.id = "open-" + i;
+    card.innerHTML = `<div class="qmeta">${TOPICS[item.t]}</div><div class="qtext"></div>
+      <button class="btn ghost show-btn">Show answer</button><label class="know"><input type="checkbox"> I know this</label><div class="ans"></div>`;
+    card.querySelector(".qtext").textContent = item.q;
+    card.querySelector(".ans").textContent = item.a;
+    const sb = card.querySelector(".show-btn");
+    sb.onclick = () => { const a = card.querySelector(".ans"); a.classList.toggle("show"); sb.textContent = a.classList.contains("show") ? "Hide answer" : "Show answer"; };
+    const cb = card.querySelector("input"); cb.checked = known.has(i);
+    cb.onchange = () => { cb.checked ? known.add(i) : known.delete(i); localStorage.setItem("quiz-known", JSON.stringify([...known])); $("#o-known").textContent = `${known.size} / ${OPEN.length}`; };
+    L.append(card);
+  });
+  $("#o-known").textContent = `${known.size} / ${OPEN.length}`;
+}
+$("#o-topic").onchange = renderOpen; $("#o-hide").onchange = renderOpen;
+$("#o-showall").onclick = () => { document.querySelectorAll("#o-list .ans").forEach((a) => a.classList.add("show")); document.querySelectorAll("#o-list .show-btn").forEach((b) => (b.textContent = "Hide answer")); };
+$("#o-random").onclick = () => {
+  const cards = [...document.querySelectorAll("#o-list .qcard")]; if (!cards.length) return;
+  const c = cards[Math.floor(Math.random() * cards.length)];
+  c.scrollIntoView({ block: "center" }); c.style.transition = "box-shadow .3s"; c.style.boxShadow = "0 0 0 4px #e08a3c"; setTimeout(() => (c.style.boxShadow = ""), 1500);
+};
+renderOpen();
+</script>
+</body></html>

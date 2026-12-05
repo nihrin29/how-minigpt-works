@@ -22,6 +22,7 @@ const PAGES = [
   { file: "14-deployment.html", num: "14", title: "Deployment: GitHub, Hugging Face, Codespaces" },
   { group: "Extra" },
   { file: "glossary.html", num: "A–Z", title: "Glossary of every term" },
+  { file: "quiz.html", num: "?", title: "Practice quiz: MCQs + viva questions" },
 ];
 
 (function buildPage() {

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The database · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 3 · Chapter 13</div>
+<h1>The database</h1>
+<p class="lead">Boop remembers accounts, pets, health records, chats and notes in <b>SQLite</b>: a whole database in one file, <code>app/boop.db</code>. It's built into Python, so there's no separate database server to install or pay for.</p>
+
+<h2>1. Database basics</h2>
+<ul>
+  <li>A <b>table</b> is like a sheet in Excel: <b>rows</b> are records (one pet), <b>columns</b> are fields (name, kind, age).</li>
+  <li>The <b>primary key</b> (<code>id</code>) is a unique number for each row. <code>AUTOINCREMENT</code> gives each new row the next number.</li>
+  <li>A <b>foreign key</b> is a column that points to another table's primary key: <code>pets.user_id → users.id</code> says whose pet it is.</li>
+  <li><b>SQL</b> (Structured Query Language) is how we talk to it: <code>SELECT</code> reads, <code>INSERT</code> adds, <code>UPDATE</code> changes, <code>DELETE</code> removes.</li>
+  <li>A <b>relational</b> database splits data into tables linked by keys, so nothing is stored twice.</li>
+</ul>
+
+<h2>2. The 7 tables</h2>
+<div class="widget">
+  <div class="wtitle">My schema (click a table)</div>
+  <div class="whint">Arrows are foreign keys. Click a table to see its columns and what it's for.</div>
+  <svg id="er" viewBox="0 0 640 330" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="er-out">Click a table.</div>
+</div>
+<table>
+  <tr><th>Table</th><th>One row is…</th><th>Points to</th></tr>
+  <tr><td><code>users</code></td><td>an account: name, unique email, password hash, preferences (read aloud, animations)</td><td>–</td></tr>
+  <tr><td><code>pets</code></td><td>a pet: name, kind (cat/dog/rabbit/other), age in years, avatar, photo, notes</td><td>users</td></tr>
+  <tr><td><code>health</code></td><td>a health record: kind (Vaccination, Deworming…), last date, repeat every N months</td><td>pets</td></tr>
+  <tr><td><code>chats</code></td><td>a conversation, titled with its first question</td><td>users, pets</td></tr>
+  <tr><td><code>messages</code></td><td>one question or answer: role, text, sources (JSON), mood, safety (JSON), note</td><td>chats</td></tr>
+  <tr><td><code>notes</code></td><td>an answer saved to a pet's notes</td><td>pets</td></tr>
+  <tr><td><code>feedback</code></td><td>👍 (1) or 👎 (−1) on one message</td><td>messages</td></tr>
+</table>
+
+<h2>3. The schema code</h2>
+<div class="file">db.py · two of the tables</div>
+<pre class="code">CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    email         TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    read_aloud    INTEGER NOT NULL DEFAULT 0,
+    animations    INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE TABLE IF NOT EXISTS pets (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    kind       TEXT NOT NULL,              -- cat / dog / rabbit / other
+    age_years  REAL,
+    ...
+);</pre>
+<ul class="explain">
+  <li><code>IF NOT EXISTS</code><span>Safe to run every time the server starts: only creates missing tables.</span></li>
+  <li><code>NOT NULL</code><span>This column must have a value.</span></li>
+  <li><code>UNIQUE</code><span>No two accounts can share an email.</span></li>
+  <li><code>DEFAULT</code><span>Value used when none is given (e.g. the creation time).</span></li>
+  <li><code>REFERENCES users(id)</code><span>A foreign key: user_id must be a real user's id.</span></li>
+  <li><code>ON DELETE CASCADE</code><span>If that user is deleted, delete this pet too.</span></li>
+  <li><code>REAL</code><span>A decimal number (age 0.5 years).</span></li>
+</ul>
+<div class="term"><b>Two special rules:</b> <code>chats.pet_id</code> uses <code>ON DELETE SET NULL</code>: deleting a pet keeps the chat but forgets which pet it was about. <code>feedback.message_id</code> is both the primary key and a foreign key, so each message can have <b>at most one</b> 👍/👎.</div>
+
+<h2>4. ON DELETE CASCADE in action</h2>
+<div class="widget">
+  <div class="wtitle">Delete something and watch what goes with it</div>
+  <div class="whint">A small example database. Press a delete button; the rows that disappear are the ones the foreign keys pull along.</div>
+  <div class="controls">
+    <button class="btn" data-del="user">Delete user Sara</button>
+    <button class="btn ghost" data-del="pet">Delete pet Brian</button>
+    <button class="btn ghost" data-del="chat">Delete chat "lily leaf"</button>
+    <button class="btn ghost" data-del="reset">Reset</button>
+  </div>
+  <div id="cas" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:10px"></div>
+  <div class="out" id="cas-out"></div>
+</div>
+<div class="warn"><b>The catch:</b> SQLite does <b>not</b> enforce foreign keys unless you turn them on for every connection. Without <code>PRAGMA foreign_keys = ON</code>, deleting a user would leave their pets and chats behind as orphans.</div>
+
+<h2>5. Connections in Flask</h2>
+<div class="file">db.py · one connection per request</div>
+<pre class="code">def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row          # rows behave like dicts: row["name"]
+        g.db.execute("PRAGMA foreign_keys = ON")  # deleting a user also deletes their pets, chats...
+    return g.db
+
+def close_db(_error=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()</pre>
+<ul class="explain">
+  <li><code>g</code><span>Flask's per-request storage. Each request gets its own connection, reused within that request.</span></li>
+  <li><code>row_factory = sqlite3.Row</code><span>Read columns by name (<code>row["name"]</code>) instead of position.</span></li>
+  <li><code>PRAGMA foreign_keys = ON</code><span>Turn on foreign keys and CASCADE for this connection.</span></li>
+  <li><code>close_db</code><span>Registered with <code>app.teardown_appcontext</code>, so the connection closes when the request ends.</span></li>
+</ul>
+<div class="term"><b>Streaming detail:</b> Flask closes the request's connection when a streamed response starts, so <code>api_ask</code> opens a fresh connection inside the stream to save Boop's answer.</div>
+
+<h2>6. What one question writes</h2>
+<div class="widget">
+  <div class="wtitle">Rows created by asking "Brian chewed a lily leaf"</div>
+  <div class="controls"><button class="btn" id="wr-go">▶ Ask</button></div>
+  <div class="out" id="wr-out" style="min-height:150px"></div>
+</div>
+
+<h2>7. Queries from my code</h2>
+<pre class="code"># sign up: is the email taken?
+SELECT 1 FROM users WHERE email = ?
+
+# the chat history in the sidebar
+SELECT id, title FROM chats WHERE user_id = ? ORDER BY id DESC
+
+# follow-up memory: the last 2 questions in this chat
+SELECT text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY id DESC LIMIT 2
+
+# Developer page statistics
+SELECT COUNT(*) FROM feedback WHERE value = 1
+SELECT COUNT(*) FROM messages WHERE role = 'boop' AND note LIKE 'safety%'</pre>
+<div class="mine">Every query uses <b><code>?</code> placeholders</b> with the values passed separately: <code>execute("SELECT * FROM users WHERE email = ?", (email,))</code>. SQLite treats the value as data only, so typed text can never change the SQL (<b>SQL injection</b> is impossible).</div>
+<div class="term"><b>Why JSON in a column?</b> An answer's sources, steps and follow-ups are a nested list that's only ever read back together with the message. Storing them as one JSON text column (<code>messages.sources</code>) is simpler than three more tables.</div>
+
+<h2>8. Health reminders</h2>
+<p>Each health record stores <code>last_date</code> and <code>repeat_months</code> (Vaccination 12, Deworming 3, Flea treatment 1, Vet visit 12, Other: none). <code>content.health_status</code> adds the months to the last date to get the next due date, then labels it <b>overdue</b>, <b>due soon</b> or <b>up to date</b>. These drive the reminders on the chat screen and the timeline on My pets.</p>
+
+<h2>9. Backups</h2>
+<p><code>db.py</code> also contains an optional backup to a private Hugging Face dataset (copy every 2 minutes if the file changed, using SQLite's own <code>backup()</code> so the copy is never half-written). It was written for Hugging Face Spaces, whose disk is wiped on restart. It only runs when <code>DB_BACKUP_REPO</code> is set. On Codespaces the disk is kept while the codespace exists, so it isn't switched on there.</p>
+
+<div class="viva">
+  <div class="q">Why SQLite?</div>One file, built into Python, no server to run or pay for; enough for a small app with one server process. For many simultaneous writers I'd use PostgreSQL.
+  <div class="q">What is a foreign key?</div>A column that refers to another table's primary key, like pets.user_id → users.id, linking each pet to its owner.
+  <div class="q">What does ON DELETE CASCADE do?</div>Deleting a parent row also deletes the rows that reference it: deleting an account removes its pets, health records, notes, chats, messages and feedback.
+  <div class="q">Why PRAGMA foreign_keys = ON?</div>SQLite ignores foreign keys by default; it must be turned on per connection for CASCADE to work.
+  <div class="q">How are passwords stored?</div>Only as a salted scrypt hash in users.password_hash, never the password itself.
+  <div class="q">How do you stop SQL injection?</div>Parameterised queries with ? placeholders everywhere.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- ER diagram ----------
+const TB = {
+  users: { x: 20, y: 130, cols: "id · name · email (unique) · password_hash · read_aloud · animations · created_at", why: "One row per account. The password is stored only as a scrypt hash." },
+  pets: { x: 230, y: 40, cols: "id · user_id → users · name · kind · age_years · avatar · notes · photo · created_at", why: "Each user's pets. CASCADE: deleting the user deletes the pets." },
+  health: { x: 450, y: 10, cols: "id · pet_id → pets · kind · last_date · repeat_months", why: "Vaccinations, deworming, flea treatment, vet visits. Used for reminders and the timeline." },
+  notes: { x: 450, y: 100, cols: "id · pet_id → pets · text · created_at", why: "Answers saved with 'Save to Brian's notes'." },
+  chats: { x: 230, y: 220, cols: "id · user_id → users · pet_id → pets (SET NULL) · title · created_at", why: "One row per conversation, titled with the first question." },
+  messages: { x: 450, y: 200, cols: "id · chat_id → chats · role ('user'/'boop') · text · sources (JSON) · mood · safety (JSON) · note · created_at", why: "Every question and answer. The JSON keeps the sources, steps, follow-ups and timing." },
+  feedback: { x: 450, y: 280, cols: "message_id → messages (also the primary key) · value (1 / −1)", why: "Thumbs up/down. One per message, because message_id is the primary key." },
+};
+const FK = [["pets", "users"], ["chats", "users"], ["chats", "pets"], ["health", "pets"], ["notes", "pets"], ["messages", "chats"], ["feedback", "messages"]];
+(function () {
+  const S = $("#er"), W = 150, H = 40;
+  S.innerHTML = `<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9fbcab"/></marker></defs>`;
+  FK.forEach(([a, b]) => { const A = TB[a], B = TB[b];
+    const same = A.x === B.x, up = A.y > B.y;
+    const c = same ? { x1: A.x + W / 2, y1: up ? A.y : A.y + H, x2: B.x + W / 2, y2: up ? B.y + H : B.y }
+                   : { x1: A.x + (A.x > B.x ? 0 : W), y1: A.y + H / 2, x2: B.x + (A.x > B.x ? W : 0), y2: B.y + H / 2 };
+    S.append(svgEl("line", { ...c, stroke: "#9fbcab", "stroke-width": 2, "marker-end": "url(#ar)" })); });
+  Object.entries(TB).forEach(([name, t]) => {
+    const g = svgEl("g", { style: "cursor:pointer" });
+    const r = svgEl("rect", { x: t.x, y: t.y, width: W, height: H, rx: 9, fill: "#fff", stroke: "#1f4d3a", "stroke-width": 2 });
+    const tx = svgEl("text", { x: t.x + W / 2, y: t.y + 25, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: "#1f4d3a", "font-family": "monospace" }); tx.textContent = name;
+    g.append(r, tx);
+    g.onclick = () => { S.querySelectorAll("rect").forEach((x) => x.setAttribute("fill", "#fff")); r.setAttribute("fill", "#e3efe7"); $("#er-out").textContent = `${name}\ncolumns: ${t.cols}\n${t.why}`; };
+    S.append(g);
+  });
+})();
+
+// ---------- cascade ----------
+const START = () => ({
+  users: [{ id: 1, t: "Sara" }],
+  pets: [{ id: 1, t: "Brian (cat)", user: 1 }, { id: 2, t: "Momo (dog)", user: 1 }],
+  health: [{ id: 1, t: "Brian: Vaccination", pet: 1 }, { id: 2, t: "Momo: Deworming", pet: 2 }],
+  notes: [{ id: 1, t: "Brian: lilies are toxic", pet: 1 }],
+  chats: [{ id: 1, t: "lily leaf (Brian)", user: 1, pet: 1 }, { id: 2, t: "walks (Momo)", user: 1, pet: 2 }],
+  messages: [{ id: 1, t: "Q: Brian chewed a lily…", chat: 1 }, { id: 2, t: "A: Lilies are toxic…", chat: 1 }, { id: 3, t: "Q: How long walks?", chat: 2 }],
+  feedback: [{ id: 2, t: "👍 on answer 2", msg: 2 }],
+});
+let D = START(), gone = new Set(), nulled = new Set();
+function drawCas(msg) {
+  $("#cas").innerHTML = Object.entries(D).map(([tbl, rows]) => `<div style="background:#fff;border:1px solid #d9d2c1;border-radius:10px;padding:8px 10px"><div style="font:700 13px var(--mono);color:#1f4d3a;margin-bottom:4px">${tbl}</div>${rows.map((r) => {
+    const k = tbl + r.id, g = gone.has(k);
+    return `<div style="font-size:13px;padding:2px 4px;border-radius:5px;transition:all .5s;${g ? "background:#fde8e8;color:#b91c1c;text-decoration:line-through;opacity:.6" : nulled.has(k) ? "background:#fff5d6" : ""}">${r.t}${nulled.has(k) ? " · pet_id = NULL" : ""}</div>`;
+  }).join("") || '<div style="font-size:12px;color:#7c887f">(empty)</div>'}</div>`).join("");
+  $("#cas-out").textContent = msg || "Press a delete button.";
+}
+function del(kind) {
+  D = START(); gone = new Set(); nulled = new Set();
+  const kill = (tbl, pred) => D[tbl].filter(pred).forEach((r) => gone.add(tbl + r.id));
+  let msg = "";
+  if (kind === "user") {
+    kill("users", (r) => r.id === 1); kill("pets", () => true); kill("health", () => true); kill("notes", () => true);
+    kill("chats", () => true); kill("messages", () => true); kill("feedback", () => true);
+    msg = "DELETE FROM users WHERE id = 1\n→ CASCADE to pets and chats → CASCADE to health, notes, messages → CASCADE to feedback.\nOne DELETE removed 12 rows. This is what 'Delete my account' does.";
+  } else if (kind === "pet") {
+    kill("pets", (r) => r.id === 1); kill("health", (r) => r.pet === 1); kill("notes", (r) => r.pet === 1);
+    nulled.add("chats1");
+    msg = "DELETE FROM pets WHERE id = 1\n→ Brian's health records and notes are deleted (CASCADE).\n→ The chat about Brian is KEPT, but its pet_id becomes NULL (ON DELETE SET NULL).";
+  } else if (kind === "chat") {
+    kill("chats", (r) => r.id === 1); kill("messages", (r) => r.chat === 1); kill("feedback", (r) => r.msg === 2);
+    msg = "DELETE FROM chats WHERE id = 1\n→ its 2 messages are deleted → the 👍 on the answer is deleted.\nThe pet and its notes stay.";
+  }
+  document.querySelectorAll("[data-del]").forEach((b) => (b.className = "btn" + (b.dataset.del === kind ? "" : " ghost")));
+  drawCas(msg);
+}
+document.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => del(b.dataset.del)));
+drawCas();
+
+// ---------- what one question writes ----------
+const WR = [
+  "INSERT INTO chats (user_id, pet_id, title) VALUES (1, 1, 'Brian chewed a lily leaf')      → chat 12 (first question only)",
+  "SELECT text FROM messages WHERE chat_id = 12 AND role = 'user' ORDER BY id DESC LIMIT 2   → no earlier question",
+  "INSERT INTO messages (chat_id, role, text) VALUES (12, 'user', 'Brian chewed a lily leaf')",
+  "… Boop answers (steps streamed to the browser) …",
+  "INSERT INTO messages (chat_id, role, text, sources, mood, safety, note)\n   VALUES (12, 'boop', 'Lilies are extremely toxic to cats…',\n           '{\"list\": [3 sources], \"used\": 0, \"emergency\": true, \"steps\": [...], \"seconds\": 12.4}',\n           'worried', '{\"name\": \"Lilies\", \"level\": \"toxic\", ...}', 'model answer')",
+  "(later) user taps 👍  →  INSERT INTO feedback (message_id, value) VALUES (57, 1)",
+];
+let wrT = null;
+$("#wr-go").onclick = () => { clearTimeout(wrT); $("#wr-out").textContent = ""; let i = 0; const go = () => { $("#wr-out").textContent += WR[i] + "\n\n"; if (++i < WR.length) wrT = setTimeout(go, 800); }; go(); };
+$("#wr-out").textContent = "Press Ask.";
+</script>
+</body></html>

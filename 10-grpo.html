@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GRPO reinforcement learning · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 2 · Chapter 10</div>
+<h1>GRPO: learning from its own attempts</h1>
+<p class="lead">Fine-tuning (SFT) only ever <b>showed</b> my model the correct answer. It never learned from its <b>own mistakes</b>. GRPO (<b>Group Relative Policy Optimization</b>) is a reinforcement learning method: the model tries several answers, each is graded, and the better-than-average ones are made more likely. DeepSeek used it to train DeepSeek-R1.</p>
+
+<h2>1. Supervised vs reinforcement learning</h2>
+<table>
+  <tr><th></th><th>Supervised fine-tuning (SFT)</th><th>Reinforcement learning (GRPO)</th></tr>
+  <tr><td>What the model sees</td><td>the correct answer, token by token</td><td>only the question; it writes its own answers</td></tr>
+  <tr><td>Signal</td><td>"the right next token was X"</td><td>a <b>reward</b>: "this whole answer scored 1 (or 0)"</td></tr>
+  <tr><td>Learns from mistakes?</td><td>no, it never sees its own wrong answers</td><td><b>yes</b>, wrong attempts are made less likely</td></tr>
+</table>
+<div class="analogy">A student doing practice questions writes <b>8 attempts</b> at each one. The teacher marks each attempt right (1) or wrong (0). The student compares every attempt with <b>their own average</b> on that question: repeat what scored above average, avoid what scored below. Over many questions, their habits shift toward what gets marked right.</div>
+<div class="term"><b>Policy</b> = the model that chooses actions (here: the next token). <b>Reward</b> = the score an answer gets. <b>Advantage</b> = how much better than average an answer was.</div>
+
+<h2>2. The 4 steps, repeated every training step</h2>
+<div class="widget">
+  <div class="wtitle">One GRPO step, animated</div>
+  <div class="whint">Question: "Can my cat eat garlic?" with 3 context sentences. Press play to watch the model try 8 answers, get graded, and learn.</div>
+  <div class="controls"><button class="btn" id="g-play">▶ Play one step</button><button class="btn ghost" id="g-new">New random attempts</button></div>
+  <div id="g-stage" style="min-height:330px"></div>
+  <div class="out" id="g-out"></div>
+</div>
+<ol>
+  <li><b>ASK:</b> take a question with its 3 context sentences (the RAG prompt).</li>
+  <li><b>TRY:</b> the model writes <b>G = 8</b> different answers, using sampling at <b>temperature 1</b> so they differ.</li>
+  <li><b>GRADE:</b> each answer gets reward <b>1</b> if it copied the correct sentence (or correctly said "not found"), else <b>0</b>. The correct answer is only used for grading; the model never sees it.</li>
+  <li><b>LEARN:</b> compare each answer's reward with its <b>group's average</b>. Above average → more likely. Below → less likely.</li>
+</ol>
+
+<h2>3. The advantage: "group relative"</h2>
+<pre class="code">advantage = (reward − mean of the group) / (standard deviation of the group)</pre>
+<div class="widget">
+  <div class="wtitle">Compute the advantages yourself</div>
+  <div class="whint">Click the 8 attempts to mark them right (1) or wrong (0). Watch the advantages.</div>
+  <div id="adv-cells" style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 12px"></div>
+  <svg id="adv" viewBox="0 0 640 200" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="adv-out"></div>
+</div>
+<div class="term"><b>Why divide by the standard deviation?</b> It puts every question on the same scale, so an easy question (7/8 right) and a hard one (1/8 right) push the model with similar strength.</div>
+<div class="term"><b>All 8 right, or all 8 wrong?</b> Then everyone equals the average and the advantage is 0 for all. There's nothing to compare, so the code <b>skips</b> that question (<code>if rew.std() == 0: continue</code>).</div>
+
+<h2>4. The reward rule</h2>
+<div class="file">grpo.py · reward</div>
+<pre class="code">def reward(answer, gold):
+    answer = answer.strip()
+    if gold.startswith(NOT_FOUND):                 # nothing in the context answers the question
+        return 1.0 if answer.startswith(NOT_FOUND) else 0.0
+    if answer.startswith(NOT_FOUND):               # said "not found" but the answer WAS there
+        return 0.0
+    a, g = set(words(answer)), set(words(gold))
+    if not a or not g:
+        return 0.0
+    same = len(a &amp; g)
+    return 1.0 if same / len(g) &gt;= 0.8 and same / len(a) &gt;= 0.8 else 0.0</pre>
+<ul class="explain">
+  <li><code>gold.startswith(NOT_FOUND)</code><span>If the right answer is "I couldn't find…", only a "not found" answer scores 1.</span></li>
+  <li><code>answer.startswith(NOT_FOUND)</code><span>Saying "not found" when the answer WAS there scores 0 (no lazy escapes).</span></li>
+  <li><code>set(words(...))</code><span>The (stemmed) words of the answer and of the correct sentence.</span></li>
+  <li><code>same / len(g) ≥ 0.8</code><span>The answer contains at least 80% of the correct sentence's words…</span></li>
+  <li><code>same / len(a) ≥ 0.8</code><span>…and at least 80% of the answer's words come from it (it didn't add much else).</span></li>
+</ul>
+<div class="mine">This is <b>RL with verifiable rewards</b>: a simple rule can check the answer, because I know which sentence is correct. No human ratings and no extra "reward model" network are needed.</div>
+
+<h2>5. The loss, line by line</h2>
+<div class="file">grpo.py · inside the training loop (per question)</div>
+<pre class="code">ans = sample_answers(policy, ids, args.group, args.max_new, args.temperature, tok.eot_id, device)  # 2. TRY
+texts = [tok.decode(a.tolist()).split("&lt;|endoftext|&gt;")[0].split("\n")[0] for a in ans]
+rew = torch.tensor([reward(t, r["gold"]) for t in texts], device=device)                         # 3. GRADE
+if rew.std() == 0:
+    continue
+adv = (rew - rew.mean()) / (rew.std() + 1e-4)       # 4. LEARN
+mask = answer_mask(ans, tok.eot_id).float()
+logp = answer_logprobs(policy, ids, ans, device)
+with torch.no_grad():
+    ref_logp = answer_logprobs(ref, ids, ans, device)
+kl = torch.exp(ref_logp - logp) - (ref_logp - logp) - 1
+per_token = -adv[:, None] * logp + args.beta * kl
+loss = ((per_token * mask).sum(1) / mask.sum(1).clamp(min=1)).mean() / args.prompts_per_step
+scaler.scale(loss).backward()</pre>
+<ul class="explain">
+  <li><code>sample_answers(...)</code><span>8 copies of the prompt, generated together with <code>torch.multinomial</code> (random sampling). Finished answers keep adding &lt;|endoftext|&gt;.</span></li>
+  <li><code>texts = …split(…)[0]</code><span>Turn tokens into text; keep only up to the end token and the first line.</span></li>
+  <li><code>rew</code><span>8 rewards, each 0 or 1.</span></li>
+  <li><code>adv</code><span>The advantage of each attempt (the +1e-4 avoids dividing by zero).</span></li>
+  <li><code>answer_mask</code><span>1 on the answer's tokens up to and including the first &lt;|endoftext|&gt;; 0 on the padding after it.</span></li>
+  <li><code>logp</code><span>log-probability the model currently gives each token it wrote. These carry gradients.</span></li>
+  <li><code>ref_logp</code><span>The same, from a <b>frozen copy</b> of the starting model (v4). No gradients.</span></li>
+  <li><code>kl = …</code><span>How far the model has moved from v4 on these tokens (always ≥ 0). See below.</span></li>
+  <li><code>-adv × logp</code><span><b>The core idea.</b> Minimising −adv × logp means: if adv &gt; 0, increase logp (make this answer more likely); if adv &lt; 0, decrease it.</span></li>
+  <li><code>+ beta × kl</code><span>Penalty for drifting from v4, with beta = 0.04.</span></li>
+  <li><code>(… * mask).sum / mask.sum</code><span>Average over the answer's real tokens, then over the 8 attempts, then divide by 8 questions (gradients add up over the batch).</span></li>
+</ul>
+<div class="file">grpo.py · answer_logprobs</div>
+<pre class="code">full = torch.cat([prompt, ans], dim=1)
+logits, _ = model(full[:, :-1])
+logits = logits[:, len(prompt_ids) - 1:, :].float()         # the positions that predict the answer tokens
+return torch.log_softmax(logits, dim=-1).gather(-1, ans.unsqueeze(-1)).squeeze(-1)</pre>
+<ul class="explain">
+  <li><code>model(full[:, :-1])</code><span>Run prompt + answer through the model once (like training: input is shifted by one).</span></li>
+  <li><code>len(prompt_ids) - 1</code><span>The position just before the first answer token predicts that token; from there on, each position predicts the next answer token.</span></li>
+  <li><code>log_softmax(...).gather(...)</code><span>Pick out the log-probability of the token that was actually written.</span></li>
+</ul>
+
+<h2>6. The KL penalty: don't drift too far</h2>
+<p>RL can find tricks that game the reward, or slowly damage the language. So a <b>frozen copy</b> of v4 (the <code>ref</code> model) stays in memory, and the loss adds a penalty when the trained model's probabilities move away from it. This measure of difference between two probability distributions is the <b>KL divergence</b> (Kullback–Leibler).</p>
+<div class="widget">
+  <div class="wtitle">The KL penalty for one token</div>
+  <div class="whint">Move the trained model's probability for a token away from v4's. The penalty (the formula from the code) is 0 when they agree and grows as they drift.</div>
+  <div class="controls">
+    <label>v4 probability <input type="range" id="kr" min="0.02" max="0.98" step="0.01" value="0.4"><b id="krv"></b></label>
+    <label>trained probability <input type="range" id="kp" min="0.02" max="0.98" step="0.01" value="0.6"><b id="kpv"></b></label>
+  </div>
+  <svg id="kl" viewBox="0 0 640 200" width="100%" style="max-width:640px"></svg>
+</div>
+<div class="term"><b>The formula</b> <code>exp(r) − r − 1</code> with r = ref_logp − logp is the estimator used in the DeepSeek GRPO paper. It's always ≥ 0 and equals 0 only when both models give the same probability.</div>
+
+<h2>7. Why GRPO and not PPO (ChatGPT's method)?</h2>
+<table>
+  <tr><th></th><th>PPO RLHF (original ChatGPT)</th><th>GRPO (mine)</th></tr>
+  <tr><td>Who gives the score</td><td>a <b>reward model</b> (a second network trained on human rankings)</td><td>a <b>simple rule</b>: did it copy the correct sentence?</td></tr>
+  <tr><td>Baseline ("what is average?")</td><td>a <b>value model</b> (a third network)</td><td>the <b>group average</b> of the 8 attempts</td></tr>
+  <tr><td>Models in memory</td><td>4 (policy, reference, reward, value)</td><td>2 (policy, frozen reference)</td></tr>
+</table>
+
+<h2>8. Data and settings</h2>
+<p><code>make_grpo_data.py</code> took the RAG v4 examples and split each into a <b>prompt</b> (everything up to "Answer:") and a <b>gold</b> answer (only for grading). Prompts longer than 190 tokens were dropped to leave room for a ~60-token answer inside the 256-token window. <b>6,000 prompts</b>: 5,000 pet questions + 1,000 general reading (SQuAD); <b>300 kept aside</b> for evaluation.</p>
+<table>
+  <tr><th>Setting</th><th>Value</th><th>Why</th></tr>
+  <tr><td>Starts from</td><td>out/rag/ckpt.pt (v4)</td><td>the best RAG model</td></tr>
+  <tr><td>Prompts per step × group</td><td>8 × 8</td><td>64 graded answers per step</td></tr>
+  <tr><td>Steps</td><td>250</td><td>~16,000 graded answers</td></tr>
+  <tr><td>Learning rate</td><td>2e-6</td><td>50× smaller than fine-tuning: RL updates are noisy</td></tr>
+  <tr><td>beta (KL)</td><td>0.04</td><td>the DeepSeek paper's default</td></tr>
+  <tr><td>Temperature (trying)</td><td>1.0</td><td>variety between the 8 attempts</td></tr>
+  <tr><td>Evaluation</td><td>100 held-out questions, greedy, every 50 steps</td><td>like the app; best checkpoint kept</td></tr>
+  <tr><td>Weight decay / dropout</td><td>0 / off</td><td>the same model writes and learns, so no dropout</td></tr>
+</table>
+
+<h2>9. Results, honestly</h2>
+<table>
+  <tr><th>Test</th><th>v4</th><th>GRPO</th></tr>
+  <tr><td>Held-out choice accuracy (100 questions)</td><td>80%</td><td><b>84%</b></td></tr>
+  <tr><td>My 44 test questions + 2 non-pet</td><td>all right</td><td>all right (1 tiny change)</td></tr>
+  <tr><td>First 30 real owner questions</td><td>21 right</td><td>21 right</td></tr>
+  <tr><td>Fresh 30 real owner questions</td><td>9 right</td><td>9 right</td></tr>
+</table>
+<div class="warn"><b>What GRPO can't fix:</b> if the search doesn't put the right sentence among the 3 given to the model, no training of the model can make it answer correctly. GRPO only improves how the model <b>chooses</b> among what the search gives it (+4 points). The real-question failures happen <b>before</b> the model, in the search. Because the real-question answers didn't change, <b>the app still uses v4</b>; GRPO is kept as an experiment.</div>
+
+<div class="viva">
+  <div class="q">What is GRPO?</div>Reinforcement learning where the model writes several answers per question, each gets a reward, and answers better than the group's average are made more likely. DeepSeek-R1 used it.
+  <div class="q">What is the advantage?</div>(reward − group mean) / group standard deviation. Positive = better than its siblings, so reinforced; negative = discouraged.
+  <div class="q">Why the KL penalty / frozen copy?</div>To keep the model close to v4 so it doesn't damage its language or game the reward. beta = 0.04 controls its strength.
+  <div class="q">Is this RLHF?</div>It's RL, but with a rule-based (verifiable) reward instead of human feedback, like DeepSeek-R1.
+  <div class="q">Why not PPO?</div>PPO needs a reward model and a value model. My reward is a rule and the group average replaces the value model: 2 models instead of 4, simpler and more stable.
+  <div class="q">Why is the app not using it?</div>It improved choice accuracy 80% → 84%, but real-question answers didn't change because those errors come from the search. I kept the tested v4.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- animated GRPO step ----------
+const OPTS = [
+  { t: "Onions, garlic, leeks and chives damage red blood cells…", r: 1 },
+  { t: "Garlic is a plant of the onion family.", r: 0 },
+  { t: "I couldn't find this in my sources.", r: 0 },
+  { t: "Cats should eat a balanced commercial diet.", r: 0 },
+];
+let attempts = [];
+function newAttempts() { attempts = Array.from({ length: 8 }, () => { const x = Math.random(); return x < 0.55 ? 0 : x < 0.75 ? 1 : x < 0.9 ? 2 : 3; }); }
+function stage(phase) {
+  const rew = attempts.map((k) => OPTS[k].r), mean = rew.reduce((a, b) => a + b, 0) / 8;
+  const sd = Math.sqrt(rew.reduce((a, b) => a + (b - mean) ** 2, 0) / 7);
+  let h = `<div style="font:600 13px var(--sans);color:#7c887f;margin-bottom:6px">${["1. ASK", "2. TRY: 8 attempts (temperature 1)", "3. GRADE", "4. LEARN"][phase]}</div>`;
+  if (phase === 0) h += `<div class="fade-in" style="background:#fff;border:1px solid #d9d2c1;border-radius:10px;padding:12px;font-size:14px">Context: [1] Onions, garlic, leeks and chives damage red blood cells in cats and dogs. [2] Garlic is a plant of the onion family. [3] Cats should eat a balanced commercial diet.<br><b>Question:</b> Can my cat eat garlic?<br><b>Answer:</b> <span style="color:#c2410c">?</span></div>`;
+  else h += attempts.map((k, i) => {
+    const r = OPTS[k].r, adv = sd === 0 ? 0 : (r - mean) / (sd + 1e-4);
+    const badge = phase >= 2 ? `<span class="pill" style="background:${r ? "#2d6a4f" : "#b91c1c"};color:#fff">${r}</span>` : "";
+    const arrow = phase >= 3 ? `<span style="font:700 13px var(--mono);color:${adv > 0 ? "#2d6a4f" : adv < 0 ? "#b91c1c" : "#7c887f"};min-width:110px;display:inline-block">${adv > 0 ? "▲ more likely" : adv < 0 ? "▼ less likely" : "– skip"} ${adv.toFixed(2)}</span>` : "";
+    return `<div class="fade-in" style="animation-delay:${i * 0.08}s;display:flex;gap:8px;align-items:center;font-size:13.5px;padding:3px 0"><span style="font:600 12px var(--mono);color:#7c887f;min-width:20px">#${i + 1}</span>${badge}${arrow}<span>${OPTS[k].t}</span></div>`;
+  }).join("");
+  $("#g-stage").innerHTML = h;
+  const outs = ["The model sees only the prompt. The correct answer is hidden; it's used only for grading.",
+    "Sampling at temperature 1 gives different answers each time. (Press 'New random attempts' for another group.)",
+    `Reward rule: copied the correct sentence → 1, anything else → 0.\n${rew.filter((x) => x).length}/8 right → group mean = ${mean.toFixed(3)}`,
+    sd === 0 ? "All attempts got the same reward: std = 0, nothing to compare, so this question is skipped."
+      : `advantage = (reward − ${mean.toFixed(3)}) / ${sd.toFixed(3)}\nRight answers get a positive advantage (pushed up), wrong ones negative (pushed down).\nThen loss = −advantage × log-prob + 0.04 × KL, backward(), AdamW step.`];
+  $("#g-out").textContent = outs[phase];
+}
+let timer = null;
+function play() { clearTimeout(timer); let p = 0; const go = () => { stage(p); if (p < 3) { p++; timer = setTimeout(go, 1700); } }; go(); }
+$("#g-play").onclick = play;
+$("#g-new").onclick = () => { newAttempts(); play(); };
+newAttempts(); stage(0);
+
+// ---------- advantage calculator ----------
+let marks = [1, 1, 1, 0, 1, 1, 0, 0];
+function drawAdv() {
+  $("#adv-cells").innerHTML = marks.map((m, i) => `<button class="btn${m ? "" : " ghost"}" data-i="${i}" style="min-width:64px">#${i + 1}: ${m}</button>`).join("");
+  $("#adv-cells").querySelectorAll("button").forEach((b) => (b.onclick = () => { marks[+b.dataset.i] ^= 1; drawAdv(); }));
+  const mean = marks.reduce((a, b) => a + b, 0) / 8, sd = Math.sqrt(marks.reduce((a, b) => a + (b - mean) ** 2, 0) / 7);
+  const adv = marks.map((r) => (sd === 0 ? 0 : (r - mean) / (sd + 1e-4)));
+  const S = $("#adv"); S.innerHTML = ""; const mid = 100, sc = 40;
+  S.append(svgEl("line", { x1: 30, x2: 620, y1: mid, y2: mid, stroke: "#b7ae99" }));
+  adv.forEach((a, i) => {
+    const x = 50 + i * 72, h = Math.abs(a) * sc;
+    S.append(svgEl("rect", { x, y: a >= 0 ? mid - h : mid, width: 48, height: Math.max(1, h), rx: 5, fill: a > 0 ? "#2d6a4f" : "#b91c1c" }));
+    const t = svgEl("text", { x: x + 24, y: a >= 0 ? mid - h - 6 : mid + h + 15, "text-anchor": "middle", "font-size": 12, "font-weight": 700 }); t.textContent = a.toFixed(2); S.append(t);
+  });
+  $("#adv-out").textContent = sd === 0 ? `All ${mean ? "right" : "wrong"}: mean = ${mean}, std = 0 → every advantage is 0 → question skipped.`
+    : `mean = ${mean.toFixed(3)}, std = ${sd.toFixed(3)}\nright: (1 − ${mean.toFixed(3)}) / ${sd.toFixed(3)} = +${((1 - mean) / sd).toFixed(2)}    wrong: (0 − ${mean.toFixed(3)}) / ${sd.toFixed(3)} = ${((0 - mean) / sd).toFixed(2)}\nThe rarer the right answer, the bigger its push up.`;
+}
+drawAdv();
+
+// ---------- KL ----------
+function drawKL() {
+  const pr = +$("#kr").value, pp = +$("#kp").value; $("#krv").textContent = pr.toFixed(2); $("#kpv").textContent = pp.toFixed(2);
+  const f = (p) => { const r = Math.log(pr) - Math.log(p); return Math.exp(r) - r - 1; };
+  const S = $("#kl"); S.innerHTML = ""; const X = (p) => 40 + p * 560, Y = (v) => 170 - Math.min(v, 3) * 50;
+  S.append(svgEl("line", { x1: 40, x2: 600, y1: 170, y2: 170, stroke: "#b7ae99" }));
+  let d = ""; for (let p = 0.02; p <= 0.98; p += 0.01) d += (d ? "L" : "M") + X(p) + "," + Y(f(p));
+  S.append(svgEl("path", { d, fill: "none", stroke: "#7c3aed", "stroke-width": 3 }));
+  S.append(svgEl("line", { x1: X(pr), x2: X(pr), y1: 20, y2: 170, stroke: "#1f4d3a", "stroke-dasharray": "4 4" }));
+  S.append(svgEl("circle", { cx: X(pp), cy: Y(f(pp)), r: 7, fill: "#c2410c" }));
+  const t = svgEl("text", { x: 50, y: 22, "font-size": 14, "font-weight": 700 }); t.textContent = `penalty = ${f(pp).toFixed(3)}   ×  beta 0.04  =  ${(0.04 * f(pp)).toFixed(4)} added to the loss`; S.append(t);
+  const l1 = svgEl("text", { x: X(pr) + 5, y: 45, "font-size": 11, fill: "#1f4d3a" }); l1.textContent = "v4's probability (penalty 0)"; S.append(l1);
+  const l2 = svgEl("text", { x: 40, y: 192, "font-size": 11, fill: "#7c887f" }); l2.textContent = "trained model's probability →  0 … 1"; S.append(l2);
+}
+["#kr", "#kp"].forEach((s) => $(s).addEventListener("input", drawKL)); drawKL();
+</script>
+</body></html>

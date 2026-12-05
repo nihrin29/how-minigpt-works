@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deployment · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 3 · Chapter 14</div>
+<h1>Deployment: GitHub, Hugging Face, Codespaces</h1>
+<p class="lead">On my laptop Boop runs at <code>localhost:5000</code>, which only I can open. <b>Deployment</b> means running it on a computer on the internet with a public link. Boop uses three services: <b>GitHub</b> for the code, <b>Hugging Face</b> for the model files, and <b>GitHub Codespaces</b> as the server.</p>
+
+<h2>1. The three pieces</h2>
+<div class="widget">
+  <div class="wtitle">Where everything lives</div>
+  <div class="whint">Click a box.</div>
+  <svg id="dep" viewBox="0 0 640 300" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="dep-out">Click a box.</div>
+</div>
+<table>
+  <tr><th>Service</th><th>Holds</th><th>Why there</th></tr>
+  <tr><td>GitHub (repository)</td><td>all the code: model.py, rag.py, rag_chat.py, app/, scripts, devcontainer</td><td>version control; Codespaces starts from it</td></tr>
+  <tr><td>Hugging Face (private model repo)</td><td>rag/ckpt.pt, embed/ckpt.pt, embed/library.pt, passages.jsonl, and the base and pet models for Compare</td><td>each checkpoint is <b>376 MB</b>; GitHub blocks files over 100 MB</td></tr>
+  <tr><td>GitHub Codespaces</td><td>a Linux cloud computer running gunicorn + Boop</td><td>free to start with my GitHub account, no card needed</td></tr>
+</table>
+<div class="term"><b>Why the models aren't in GitHub:</b> GitHub is made for code (small text files). Hugging Face is made for model files and handles big downloads. The repo is <b>private</b>, so a token (<code>HF_TOKEN</code>) is needed to download, stored as a GitHub Codespaces <b>secret</b>, never in the code.</div>
+
+<h2>2. What is a Codespace?</h2>
+<p>A <b>Codespace</b> is a computer in GitHub's cloud, set up from a recipe file in my repository: <code>.devcontainer/devcontainer.json</code>. It's a <b>container</b>: an isolated Linux environment built from an <b>image</b> (a ready-made system snapshot), here Python 3.11.</p>
+<div class="file">.devcontainer/devcontainer.json</div>
+<pre class="code">{
+  "name": "Boop",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "hostRequirements": { "cpus": 2, "memory": "4gb" },
+  "forwardPorts": [5000],
+  "portsAttributes": { "5000": { "label": "Boop", "onAutoForward": "notify" } },
+  "postCreateCommand": "bash codespace_setup.sh",
+  "postStartCommand": "bash codespace_run.sh"
+}</pre>
+<ul class="explain">
+  <li><code>image</code><span>Start from Microsoft's ready-made Python 3.11 Linux image.</span></li>
+  <li><code>hostRequirements</code><span>At least 2 CPU cores and 4 GB RAM: two 98.6 M models plus the search index need the memory.</span></li>
+  <li><code>forwardPorts: [5000]</code><span>Make port 5000 (where Boop listens) reachable through a GitHub link.</span></li>
+  <li><code>postCreateCommand</code><span>Runs <b>once</b> when the codespace is created: install and download.</span></li>
+  <li><code>postStartCommand</code><span>Runs on <b>every start</b>: start the server.</span></li>
+</ul>
+
+<h2>3. Create once, start every time</h2>
+<div class="widget">
+  <div class="wtitle">The codespace's life</div>
+  <div class="controls"><button class="btn" id="lc-create">Create the codespace</button><button class="btn ghost" id="lc-start">Start it again later</button></div>
+  <div class="out" id="lc-out" style="min-height:170px"></div>
+</div>
+<div class="file">codespace_setup.sh (once)</div>
+<pre class="code">set -e
+pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+pip install --no-cache-dir -r requirements.txt
+MODEL_REPO=nihirin29/boop-models python download_models.py</pre>
+<ul class="explain">
+  <li><code>set -e</code><span>Stop at the first error instead of carrying on broken.</span></li>
+  <li><code>torch … /whl/cpu</code><span>The CPU-only PyTorch: there's no GPU, and it's much smaller than the CUDA version.</span></li>
+  <li><code>requirements.txt</code><span>flask 3.1.3, numpy, tokenizers, huggingface_hub, gunicorn 23.0.0 (exact versions, so it behaves like on my laptop).</span></li>
+  <li><code>download_models.py</code><span>Downloads each file with <code>hf_hub_download</code> using <code>HF_TOKEN</code>, skips files already there, and only fails on the needed ones (the base and pet models are optional).</span></li>
+</ul>
+<div class="file">codespace_run.sh (every start)</div>
+<pre class="code">pkill -f "gunicorn" 2&gt;/dev/null
+BOOP_PRELOAD=1 nohup gunicorn --chdir app server:app --bind 0.0.0.0:5000 --workers 1 --threads 8 --timeout 300 \
+  &gt; boop.log 2&gt;&amp;1 &amp;
+gh codespace ports visibility 5000:public -c "$CODESPACE_NAME" 2&gt;/dev/null || echo "Set port 5000 to Public in the Ports tab."</pre>
+<ul class="explain">
+  <li><code>pkill -f gunicorn</code><span>Stop an old server first, so two don't fight over port 5000.</span></li>
+  <li><code>BOOP_PRELOAD=1</code><span>Tells server.py to load the models in a background thread at start-up (warm-up).</span></li>
+  <li><code>nohup … &amp;</code><span>Run in the background and keep running after the terminal closes.</span></li>
+  <li><code>--chdir app server:app</code><span>Go into app/ and run the Flask object <code>app</code> from <code>server.py</code>.</span></li>
+  <li><code>--bind 0.0.0.0:5000</code><span>Listen on all network interfaces, port 5000 (not only localhost), so the forwarded link reaches it.</span></li>
+  <li><code>--workers 1</code><span>One process, so the two models are in memory only once.</span></li>
+  <li><code>--threads 8</code><span>Several requests at the same time (pages, map, streaming); the model lock makes questions take turns.</span></li>
+  <li><code>--timeout 300</code><span>Allow up to 5 minutes per request; a slow first answer on CPU would hit the default 30 s.</span></li>
+  <li><code>&gt; boop.log 2&gt;&amp;1</code><span>Save normal output and errors to boop.log for debugging.</span></li>
+  <li><code>ports visibility 5000:public</code><span>Make the link open to everyone, not only my GitHub account.</span></li>
+</ul>
+
+<h2>4. Why gunicorn and not <code>python server.py</code>?</h2>
+<p><code>app.run()</code> starts Flask's <b>development server</b>: handy on a laptop (auto-reload) but not built for real traffic. <b>gunicorn</b> is a production <b>WSGI server</b>: it manages worker processes and threads, timeouts and restarts. WSGI is the standard way Python web apps talk to web servers.</p>
+
+<h2>5. A visit, from phone to answer</h2>
+<div class="widget">
+  <div class="wtitle">What happens when someone opens the link</div>
+  <div class="controls"><button class="btn" id="tr-go">▶ Play</button></div>
+  <svg id="trip" viewBox="0 0 640 170" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="tr-out"></div>
+</div>
+
+<h2>6. Updating the live app</h2>
+<p>When I change the code on my laptop and push to GitHub, the codespace doesn't change by itself. In the codespace's terminal:</p>
+<pre class="code">git pull &amp;&amp; MODEL_REPO=nihirin29/boop-models python download_models.py &amp;&amp; bash codespace_run.sh</pre>
+<ul>
+  <li><code>git pull</code>: get the newest code from GitHub.</li>
+  <li><code>download_models.py</code>: fetch any new model files (existing ones are skipped).</li>
+  <li><code>codespace_run.sh</code>: restart gunicorn so the new code is loaded.</li>
+</ul>
+<p>The fact sheet is read live from <code>knowledge/pet_facts.md</code> at start-up, so a new fact line only needs <code>git pull</code> and a restart; new lines are embedded once and saved into <code>library.pt</code>.</p>
+
+<h2>7. What I tried first</h2>
+<table>
+  <tr><th>Option</th><th>What happened</th></tr>
+  <tr><td>Hugging Face Spaces (Docker)</td><td>I wrote a <code>Dockerfile</code> and <code>start.sh</code> (port 7860, user id 1000, CPU PyTorch). Running this app there needed a paid plan, so I moved on. The database backup in db.py was written for its temporary disk.</td></tr>
+  <tr><td>Other free hosts</td><td>most needed a credit card or had too little memory for two 98.6 M models</td></tr>
+  <tr><td><b>GitHub Codespaces</b></td><td><b>works</b>: enough memory, no card, the code is already on GitHub</td></tr>
+</table>
+<div class="term"><b>Docker</b> packages an app with everything it needs (system, Python, libraries) into an <b>image</b>, described by a <code>Dockerfile</code>. A running image is a <b>container</b>, so the app runs the same on any computer. Codespaces also uses containers; the devcontainer.json is its recipe.</div>
+
+<h2>8. Limits, honestly</h2>
+<ul>
+  <li><b>CPU only:</b> about 2.2 tokens/second, ~10–18 s per answer.</li>
+  <li><b>It stops when idle:</b> a codespace shuts down after a period of inactivity and uses a monthly free allowance, so for the demo I start it beforehand and keep it open.</li>
+  <li><b>One process:</b> fine for a class demo; many users would need a GPU server, a KV cache and an answer cache.</li>
+  <li><b>Not a permanent production host:</b> Codespaces is meant for development; for a real launch I'd use a paid server with a GPU.</li>
+</ul>
+
+<div class="viva">
+  <div class="q">How is Boop deployed?</div>Code on GitHub, models in a private Hugging Face repo, running in a GitHub Codespace: devcontainer.json installs and downloads once (codespace_setup.sh) and starts gunicorn on port 5000 every start (codespace_run.sh), with the port set to public.
+  <div class="q">Why gunicorn with 1 worker and 8 threads?</div>Production server instead of Flask's dev server. One worker keeps one copy of the models in memory; threads handle several requests at once; the lock serialises model use.
+  <div class="q">Why are the models on Hugging Face?</div>Each is 376 MB and GitHub blocks files over 100 MB. Hugging Face is built for model files; the private repo is accessed with a token kept as a secret.
+  <div class="q">What is a container / Docker?</div>An isolated environment with the app and everything it needs, built from an image, so it runs the same everywhere.
+  <div class="q">How do you update the live site?</div>git pull in the codespace, download any new models, restart gunicorn with codespace_run.sh.
+  <div class="q">What are the deployment's weaknesses?</div>CPU-only (slow), the codespace sleeps when idle, single process, and it isn't meant as a permanent production host.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- where everything lives ----------
+const DB = [
+  { x: 20, y: 40, w: 170, h: 70, t: "My laptop", s: "write code, test", d: "I write and test the code locally (python app/server.py → localhost:5000), then git push to GitHub. Models were trained on Kaggle and uploaded to Hugging Face." },
+  { x: 20, y: 190, w: 170, h: 70, t: "Kaggle", s: "free T4 GPUs", d: "Where every model was trained: base model, pet fine-tune, RAG v1–v4, the embedding model and GRPO. The checkpoints were downloaded and uploaded to Hugging Face." },
+  { x: 245, y: 40, w: 150, h: 70, t: "GitHub repo", s: "the code", d: "All the code and the devcontainer recipe. Codespaces creates the server from this repository; updates come with git pull." },
+  { x: 245, y: 190, w: 150, h: 70, t: "Hugging Face", s: "private model repo", d: "The 376 MB checkpoints, library.pt and passages.jsonl. Downloaded once by download_models.py with HF_TOKEN." },
+  { x: 460, y: 110, w: 160, h: 80, t: "Codespace", s: "gunicorn · port 5000", d: "A Linux container (Python 3.11, 2 CPUs, 4 GB) running Boop with gunicorn. Port 5000 is forwarded to a public https link." },
+  { x: 490, y: 240, w: 110, h: 50, t: "Visitors", s: "phone / laptop", d: "Anyone with the link opens Boop in their browser. GitHub's port forwarding passes the request to port 5000 inside the codespace." },
+];
+const DL = [[0, 2], [1, 3], [0, 3], [2, 4], [3, 4], [5, 4]];
+(function () {
+  const S = $("#dep");
+  DL.forEach(([a, b]) => { const A = DB[a], B = DB[b];
+    S.append(svgEl("line", { x1: A.x + A.w / 2, y1: A.y + A.h / 2, x2: B.x + B.w / 2, y2: B.y + B.h / 2, stroke: "#9fbcab", "stroke-width": 2.5, class: "flowline" })); });
+  DB.forEach((b) => {
+    const g = svgEl("g", { style: "cursor:pointer" });
+    const r = svgEl("rect", { x: b.x, y: b.y, width: b.w, height: b.h, rx: 10, fill: "#fff", stroke: "#1f4d3a", "stroke-width": 2 });
+    const t = svgEl("text", { x: b.x + b.w / 2, y: b.y + b.h / 2 - 2, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: "#1f4d3a" }); t.textContent = b.t;
+    const s = svgEl("text", { x: b.x + b.w / 2, y: b.y + b.h / 2 + 15, "text-anchor": "middle", "font-size": 11, fill: "#7c887f" }); s.textContent = b.s;
+    g.append(r, t, s); g.onclick = () => { S.querySelectorAll("rect").forEach((x) => x.setAttribute("fill", "#fff")); r.setAttribute("fill", "#e3efe7"); $("#dep-out").textContent = b.t + ": " + b.d; };
+    S.append(g);
+  });
+})();
+
+// ---------- lifecycle ----------
+const CREATE = ["1. GitHub builds a container from the python:3.11 image (2 CPUs, 4 GB RAM) and copies in my repository.",
+  "2. postCreateCommand → codespace_setup.sh",
+  "   pip install torch 2.6.0 (CPU) + flask, numpy, tokenizers, huggingface_hub, gunicorn",
+  "   download_models.py → rag/ckpt.pt, embed/ckpt.pt, embed/library.pt, passages.jsonl (+ optional Compare models)",
+  "3. postStartCommand → codespace_run.sh → gunicorn starts on port 5000, port set to public",
+  "4. BOOP_PRELOAD=1 → a background thread loads both GPTs and builds the search index (~1 minute)",
+  "✓ Boop is live at the codespace's public link."];
+const START = ["The codespace was stopped (idle). Its disk was kept: libraries, models and boop.db are still there.",
+  "1. postStartCommand → codespace_run.sh (setup is NOT repeated)",
+  "2. gunicorn starts, models load in the background (~1 minute)",
+  "✓ Same link, same accounts and chats."];
+let lcT = null;
+function play(lines, btn) {
+  document.querySelectorAll("#lc-create,#lc-start").forEach((b) => (b.className = "btn" + (b === btn ? "" : " ghost")));
+  clearTimeout(lcT); $("#lc-out").textContent = ""; let i = 0;
+  const go = () => { $("#lc-out").textContent += lines[i] + "\n"; if (++i < lines.length) lcT = setTimeout(go, 700); }; go();
+}
+$("#lc-create").onclick = (e) => play(CREATE, e.target); $("#lc-start").onclick = (e) => play(START, e.target);
+$("#lc-out").textContent = "Press a button.";
+
+// ---------- trip ----------
+const NODES = [["Phone", 50], ["GitHub port forwarding (https)", 200], ["gunicorn :5000", 370], ["Flask + Boop", 510]];
+const TRIP = ["The visitor opens the codespace's https link on their phone.", "GitHub's forwarding receives it and passes it into the codespace's port 5000 (public port, so no GitHub login needed).",
+  "gunicorn gives the request to one of its 8 threads.", "Flask runs the route (e.g. /api/ask): database, safety list, search, my GPT under the lock.",
+  "The answer streams back the same way, line by line, to the phone."];
+function drawTrip(k) {
+  const S = $("#trip"); S.innerHTML = "";
+  NODES.forEach(([n, x], i) => {
+    if (i) S.append(svgEl("line", { x1: NODES[i - 1][1] + 45, y1: 80, x2: x - 45, y2: 80, stroke: "#9fbcab", "stroke-width": 3 }));
+    S.append(svgEl("circle", { cx: x, cy: 80, r: 40, fill: k >= i && k < 4 || (k === 4) ? "#1f4d3a" : "#ece7da" }));
+    const words = n.split(" "), mid = Math.ceil(words.length / 2);
+    [words.slice(0, mid).join(" "), words.slice(mid).join(" ")].filter(Boolean).forEach((l, j, arr) => {
+      const t = svgEl("text", { x, y: 80 + (j - (arr.length - 1) / 2) * 14 + 4, "text-anchor": "middle", "font-size": 10.5, "font-weight": 700, fill: k >= i ? "#fff" : "#7c887f" }); t.textContent = l; S.append(t); });
+  });
+  if (k >= 0) { const x = k < 4 ? NODES[k][1] : NODES[0][1]; S.append(svgEl("circle", { cx: x, cy: 140, r: 8, fill: "#e08a3c", class: "fade-in" })); }
+  $("#tr-out").textContent = k >= 0 ? TRIP[k] : "Press Play.";
+}
+let trT = null;
+$("#tr-go").onclick = () => { clearTimeout(trT); let k = 0; const go = () => { drawTrip(k); if (++k < TRIP.length) trT = setTimeout(go, 1300); }; go(); };
+drawTrip(-1);
+</script>
+</body></html>

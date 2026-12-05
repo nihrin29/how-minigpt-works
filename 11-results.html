@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tests and results · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 2 · Chapter 11</div>
+<h1>Tests and results</h1>
+<p class="lead">Every step of the project was measured, and every number on this page comes from my own runs. Some results are great, some are honest weak spots. Knowing both, and <b>why</b>, is what a good engineer shows.</p>
+
+<h2>1. All the numbers on one page</h2>
+<div class="stats">
+  <div class="stat"><div class="v">9.14 → 2.87</div><div class="l">base model validation loss (122,000 steps)</div></div>
+  <div class="stat"><div class="v">≈ 17.6</div><div class="l">perplexity = e<sup>2.87</sup> (random guessing: 8,192)</div></div>
+  <div class="stat"><div class="v">2.96 → 2.40</div><div class="l">pet fine-tune validation loss (700 steps)</div></div>
+  <div class="stat"><div class="v">0.025</div><div class="l">RAG v4 validation loss (train 0.013)</div></div>
+  <div class="stat"><div class="v">44 / 44</div><div class="l">RAG v4 on my pet test questions</div></div>
+  <div class="stat"><div class="v">17 → 24 / 26</div><div class="l">search checklist: words only → words + meaning</div></div>
+  <div class="stat"><div class="v">20.8% → 72.2%</div><div class="l">embedding top-1 retrieval (top-5: 32.1% → 86.8%)</div></div>
+  <div class="stat"><div class="v">80% → 84%</div><div class="l">GRPO choice accuracy (100 held-out questions)</div></div>
+</div>
+
+<h2>2. Reading the loss numbers</h2>
+<div class="widget">
+  <div class="wtitle">What a loss of 2.87 means</div>
+  <div class="whint">Loss = average −ln(probability given to the right next token). Move the slider to turn a loss into "how sure the model is" and perplexity.</div>
+  <div class="controls"><label>loss <input type="range" id="ls" min="0.01" max="9.2" step="0.01" value="2.87"><b id="lsv"></b></label></div>
+  <div class="out" id="ls-out"></div>
+</div>
+<ul>
+  <li><b>Start, 9.14:</b> about −ln(1/8192) = 9.01, i.e. random guessing among 8,192 tokens (slightly worse at first).</li>
+  <li><b>End, 2.87:</b> perplexity ≈ 17.6, as if the model were choosing between ~18 equally likely tokens instead of 8,192.</li>
+  <li><b>RAG v4, 0.025:</b> very low because the task is mostly <b>copying</b> a sentence that's already in the prompt, and loss masking only counts the answer.</li>
+  <li><b>Train vs validation close together</b> (0.013 vs 0.025): no serious overfitting.</li>
+</ul>
+
+<h2>3. The RAG versions: v1 → v4</h2>
+<div class="widget">
+  <div class="wtitle">Click a version</div>
+  <div class="controls" id="ver-btns"></div>
+  <div class="out" id="ver-out"></div>
+</div>
+<div class="term"><b>Why v4 placed the right sentence at [1] in 60% of examples:</b> in the real app the search puts its best match first, so the training data should look like what the model will actually see. v3 had the right sentence spread evenly over [1], [2], [3], and it often picked the wrong one.</div>
+
+<h2>4. Example answers from v4</h2>
+<div class="widget">
+  <div class="wtitle">Real answers from my test file</div>
+  <div class="whint">These are copied from <code>model_test_v4.txt</code>. Each answer is a sentence my GPT chose from the context, with its source.</div>
+  <div class="controls"><select id="ex-q"></select></div>
+  <div class="out" id="ex-out"></div>
+</div>
+
+<h2>5. Tuning the hybrid search</h2>
+<p>I tried different values for the two numbers in <code>score = word + WEIGHT × max(0, cos − UNRELATED)</code> on a checklist of 26 questions (real owner questions where the search used to fail or nearly fail).</p>
+<div class="widget">
+  <div class="wtitle">My real tuning grid (questions right out of 26)</div>
+  <div class="whint">Hover or tap a cell. Weight 0 = words only. The chosen setting is outlined.</div>
+  <svg id="grid" viewBox="0 0 640 195" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="grid-out">Weight 0.6, unrelated 0.3 → 24/26 (chosen).</div>
+</div>
+<p>Why 0.6? Weights 0.5–1.0 all scored 24/26 at unrelated = 0.3, but they missed <b>different</b> questions. 0.6 sits in the middle of that stable range, so a small change in the data shouldn't break it. Unrelated = 0.4 was worse everywhere: it threw away useful meaning signal.</p>
+
+<h2>6. Honest testing: fixed questions vs fresh questions</h2>
+<table>
+  <tr><th>Test set</th><th>Result</th><th>What it shows</th></tr>
+  <tr><td>My 44 pet questions (+2 non-pet)</td><td><b>44/44</b> (42 by the model itself, 2 by the safety rule); non-pet → "not found"</td><td>the model reads and copies well when the search finds the right sentence</td></tr>
+  <tr><td>30 real owner questions, used while fixing</td><td>21/30</td><td>better, but I had improved things <i>for</i> these questions</td></tr>
+  <tr><td>30 <b>fresh</b> real questions, never seen</td><td><b>9/30</b> right, 3 safe "ask a vet", 15 wrong</td><td>the honest level on new real questions: the <b>search</b> is the bottleneck</td></tr>
+</table>
+<div class="warn"><b>Overfitting to the test:</b> if you keep fixing the questions you test on, your score goes up but it no longer tells you how the system does on new questions. 21/30 (fixed) vs 9/30 (fresh) shows exactly that. Fresh questions are like the validation set in training: never use them for fixing.</div>
+<div class="mine">The fresh test is what led to the <b>hybrid search</b> and the <b>embedding model</b>: most wrong answers happened because owners used different words from the library, so word search never found the right sentence. When the search does find it, the model copies it correctly almost every time.</div>
+
+<h2>7. Where the errors come from</h2>
+<div class="widget">
+  <div class="wtitle">Follow a question through the pipeline</div>
+  <div class="whint">Each stage can fail. Pick a case to see where it breaks.</div>
+  <div class="controls" id="fail-btns"></div>
+  <svg id="fail" viewBox="0 0 640 150" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="fail-out"></div>
+</div>
+
+<h2>8. Speed</h2>
+<table>
+  <tr><th>Where</th><th>Speed</th></tr>
+  <tr><td>Codespaces CPU (deployed)</td><td>about <b>2.2 tokens/second</b>, so ~10–18 s per answer</td></tr>
+  <tr><td>A GPU</td><td>about 1 second per answer</td></tr>
+</table>
+<p>The reason is explained in <a href="06-generation.html">chapter 6</a>: without a KV cache, every new token re-reads the whole ~110–150-token prompt. Planned fixes: an <b>answer cache</b> (repeated questions answered instantly) and a <b>KV cache</b>.</p>
+
+<h2>9. Limitations (say them before the teacher does)</h2>
+<ul>
+  <li><b>Search is the weak spot:</b> if the right sentence isn't in the top 3, the model can't answer correctly.</li>
+  <li><b>Copies, doesn't explain:</b> the model chooses a sentence instead of writing its own; <code>complete()</code> adds one advice sentence. This is a deliberate choice for safety with a small model.</li>
+  <li><b>256-token window:</b> only 3 short sentences fit with the question.</li>
+  <li><b>Slow on CPU</b> (no KV cache yet).</li>
+  <li><b>Not a vet:</b> it gives general information from checked sources and tells owners to see a vet for anything serious.</li>
+</ul>
+
+<div class="viva">
+  <div class="q">How do you know it works?</div>Three test sets: my 44 questions (44/44), 30 real questions used for fixing (21/30), 30 fresh real questions (9/30 + 3 safe). The fresh set is the honest one and shows the search is the bottleneck.
+  <div class="q">Why test on questions you didn't fix for?</div>Otherwise I'd be overfitting to my own test, like evaluating a model on its training data.
+  <div class="q">What does a validation loss of 2.87 mean?</div>On average the right next token gets probability e<sup>−2.87</sup> ≈ 5.7%; perplexity ≈ 17.6 instead of 8,192 for random guessing.
+  <div class="q">Why is the RAG loss so low?</div>The answer is mostly a copy of a sentence already in the prompt, and loss masking counts only those answer tokens.
+  <div class="q">What would you improve next?</div>Better search (more library sentences, a reranker), a KV cache and answer cache for speed, and a bigger context window.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- loss reader ----------
+function drawLoss() {
+  const L = +$("#ls").value; $("#lsv").textContent = L.toFixed(2);
+  const p = Math.exp(-L), ppl = Math.exp(L);
+  $("#ls-out").textContent = `average probability given to the right token: e^−${L.toFixed(2)} = ${(p * 100).toFixed(p < 0.01 ? 3 : 1)}%\nperplexity: e^${L.toFixed(2)} = ${ppl < 100 ? ppl.toFixed(1) : Math.round(ppl).toLocaleString()}  (as if choosing among ~${Math.max(1, Math.round(ppl)).toLocaleString()} equally likely tokens)\n` +
+    (L > 8.8 ? "≈ random guessing (−ln(1/8192) = 9.01): the untrained model." : L > 2.5 && L < 3.2 ? "≈ my base model after pretraining (2.87)." : L > 2.2 && L <= 2.5 ? "≈ the pet fine-tune (2.40)." : L < 0.1 ? "≈ RAG v4 (0.025): the answer is copied from the prompt, so it's very predictable." : "");
+}
+$("#ls").addEventListener("input", drawLoss); drawLoss();
+
+// ---------- versions ----------
+const VERS = {
+  v1: "v1: first RAG fine-tune.\nResult: read the context only partly; answers mixed context with made-up text.\nLesson: the format alone wasn't enough.",
+  v2: "v2: added BoolQ (yes/no reading questions).\nResult: answered a bare \"Yes.\" to chocolate and lilies. Dangerous!\nLesson: BoolQ taught it to guess yes/no instead of reading. Failed.",
+  v3: "v3: RAFT-style data: 1 correct sentence + 2 distractors, answer = the copied sentence, 18% \"not found\" examples, greedy decoding.\nResult: 10/10 safe on its own test, but only 17/28 on a wider test (often picked [2] or [3], or the search missed).\nLesson: the position of the right sentence in training didn't match real search results.",
+  v4: "v4 (current model): correct sentence at [1] in 60% of examples (like real search), +15 topics, 23,873 examples, 1,100 steps.\nTrain loss 0.013, val 0.025.\nResult: 44/44 pet questions (42 by the model itself, 2 by the safety rule). Non-pet questions → \"not found\".",
+  GRPO: "GRPO (experiment, starts from v4): 250 steps of reinforcement learning.\nResult: choice accuracy 80% → 84% on 100 held-out questions; real-question answers unchanged.\nThe app keeps v4."
+};
+Object.keys(VERS).forEach((k, i) => { const b = document.createElement("button"); b.className = "btn ghost"; b.textContent = k; b.onclick = () => showVer(k); $("#ver-btns").append(b); });
+function showVer(k) { $("#ver-btns").querySelectorAll("button").forEach((b) => (b.className = "btn" + (b.textContent === k ? "" : " ghost"))); $("#ver-out").textContent = VERS[k]; }
+showVer("v4");
+
+// ---------- example answers (from notes/model_test_v4.txt) ----------
+const EX = [
+  ["Can my cat eat dog food?", "Cats should not eat dog food as their main food, because dog food lacks taurine and other nutrients cats need. A small bite now and then is not harmful.", "MiniGPT fact sheet (own words) | Nutrition"],
+  ["My dog is panting heavily on a hot day.", "A dog panting heavily on a hot day may be overheating. Move it to shade, give water and watch for heatstroke signs such as drooling, weakness or collapse.", "MiniGPT fact sheet (own words) | Heat"],
+  ["What can I feed stray dogs?", "Feeding stray dogs and cats: give clean water and plain food, such as rice with plain cooked meat or eggs, without bones, onions or spices.", "MiniGPT fact sheet (own words) | Strays"],
+  ["My dog is limping. What should I do?", "If your dog or cat is limping, rest it and see a vet if the limping does not improve within a day.", "MiniGPT fact sheet (own words) | Pain, limping and wounds"],
+  ["Does my dog need a rabies vaccine?", "Rabies is almost always fatal once symptoms appear, but it is preventable with vaccination. Dogs and cats should be vaccinated against rabies.", "MiniGPT fact sheet (own words) | Vaccination and rabies"],
+  ["What is the capital of France?", "I couldn't find this in my sources. Please ask a vet.", "(not a pet question: on_topic() said no)"],
+];
+EX.forEach((e, i) => $("#ex-q").append(new Option(e[0], i)));
+function showEx() { const e = EX[+$("#ex-q").value]; $("#ex-out").textContent = `Q: ${e[0]}\nA: ${e[1]}\n   Source: ${e[2]}`; }
+$("#ex-q").onchange = showEx; showEx();
+
+// ---------- tuning grid ----------
+(function () {
+  const W = [0, 0.3, 0.5, 0.6, 0.7, 1.0];
+  const R = { "0.3": { 0: 17, 0.3: 21, 0.5: 24, 0.6: 24, 0.7: 24, 1: 24 }, "0.4": { 0: 17, 0.3: 20, 0.5: 21, 0.7: 22, 1: 23 } };
+  const S = $("#grid"), x0 = 140, y0 = 50, cw = 76, ch = 70;
+  W.forEach((w, j) => { const t = svgEl("text", { x: x0 + j * cw + cw / 2, y: y0 - 12, "text-anchor": "middle", "font-size": 13, "font-weight": 600 }); t.textContent = w === 0 ? "0 (words)" : w; S.append(t); });
+  const tt = svgEl("text", { x: x0 + 3 * cw, y: 18, "text-anchor": "middle", "font-size": 12, fill: "#7c887f" }); tt.textContent = "MEANING_WEIGHT →"; S.append(tt);
+  ["0.3", "0.4"].forEach((u, i) => {
+    const t = svgEl("text", { x: x0 - 10, y: y0 + i * ch + ch / 2 + 4, "text-anchor": "end", "font-size": 13, "font-weight": 600 }); t.textContent = "UNRELATED " + u; S.append(t);
+    W.forEach((w, j) => {
+      const v = R[u][w]; const has = v !== undefined;
+      const k = has ? (v - 17) / 7 : 0;
+      const r = svgEl("rect", { x: x0 + j * cw, y: y0 + i * ch, width: cw - 4, height: ch - 4, rx: 8, fill: has ? `rgb(${Math.round(236 - 205 * k)},${Math.round(231 - 154 * k)},${Math.round(218 - 160 * k)})` : "#f4f1e8", stroke: u === "0.3" && w === 0.6 ? "#e08a3c" : "none", "stroke-width": 4, style: "cursor:pointer" });
+      r.onmouseenter = r.onclick = () => ($("#grid-out").textContent = has ? `Weight ${w}, unrelated ${u} → ${v}/26${u === "0.3" && w === 0.6 ? " (chosen)" : ""}${w === 0 ? "  (words only: meaning ignored)" : ""}` : `Weight ${w}, unrelated ${u}: not tried`);
+      S.append(r);
+      const n = svgEl("text", { x: x0 + j * cw + cw / 2 - 2, y: y0 + i * ch + ch / 2 + 6, "text-anchor": "middle", "font-size": 18, "font-weight": 700, fill: k > 0.55 ? "#fff" : "#1f2a24", "pointer-events": "none" }); n.textContent = has ? v : "–"; S.append(n);
+    });
+  });
+})();
+
+// ---------- where errors come from ----------
+const STAGES = ["on_topic?", "search (top 3)", "model picks", "checks", "answer"];
+const CASES = {
+  "Works (44/44 type)": [1, 1, 1, 1, 1, "The question uses words found in the library → search puts the right sentence at [1] → the model copies it → checks pass."],
+  "Search miss": [1, 0, 0, 0, 0, "\"I think my dog has parvo, she hasn't eaten in 3 days\" → no library sentence matched well, so the 3 sentences were about feeding. The model copied one of them: wrong answer. Most fresh-question errors are this kind."],
+  "Wrong pick": [1, 1, 0, 1, 1, "The right sentence was at [2], but the model copied [1]. The safety rule caught it because the fact sheet line clearly scored higher (≥ 1.2×), and showed that line instead."],
+  "Not a pet question": [0, 0, 0, 0, 1, "\"What is the capital of France?\" has no pet words → on_topic() says no → \"I couldn't find this in my sources\" without even running the model."],
+};
+Object.keys(CASES).forEach((k) => { const b = document.createElement("button"); b.className = "btn ghost"; b.textContent = k; b.onclick = () => showFail(k); $("#fail-btns").append(b); });
+function showFail(k) {
+  $("#fail-btns").querySelectorAll("button").forEach((b) => (b.className = "btn" + (b.textContent === k ? "" : " ghost")));
+  const c = CASES[k], S = $("#fail"); S.innerHTML = "";
+  const stop = c.slice(0, 5).indexOf(0);
+  STAGES.forEach((s, i) => {
+    const x = 10 + i * 126, ok = c[i] === 1, skipped = k === "Not a pet question" && i > 0 && i < 4;
+    const col = skipped ? "#d9d2c1" : ok ? "#2d6a4f" : "#b91c1c";
+    if (i) S.append(svgEl("line", { x1: x - 16, y1: 60, x2: x, y2: 60, stroke: "#b7ae99", "stroke-width": 2 }));
+    S.append(svgEl("rect", { x, y: 30, width: 110, height: 60, rx: 10, fill: col, class: "fade-in", style: `animation-delay:${i * 0.15}s` }));
+    const t = svgEl("text", { x: x + 55, y: 58, "text-anchor": "middle", "font-size": 13, fill: "#fff", "font-weight": 700 }); t.textContent = s; S.append(t);
+    const m = svgEl("text", { x: x + 55, y: 78, "text-anchor": "middle", "font-size": 12, fill: "#fff" }); m.textContent = skipped ? "skipped" : ok ? "✓" : "✗"; S.append(m);
+  });
+  $("#fail-out").textContent = c[5];
+}
+showFail("Search miss");
+</script>
+</body></html>

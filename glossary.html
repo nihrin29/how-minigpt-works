@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css">
+<style>
+  .g-item { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .g-item b.term-name { font: 700 17px var(--serif); color: var(--green); }
+  .g-item .g-ch { font: 600 12px var(--sans); margin-left: 8px; }
+  .g-letter { font: 700 26px var(--serif); color: var(--orange); margin: 26px 0 4px; }
+  #g-search { width: 100%; font: 17px var(--sans); padding: 12px 16px; border-radius: 12px; border: 1.5px solid var(--line); background: #fff; box-sizing: border-box; }
+</style></head>
+<body><main>
+
+<div class="kicker">Extra · Reference</div>
+<h1>Glossary of every term</h1>
+<p class="lead">Every important word from the project, in plain English, with what it means <b>in my project</b>. Type to search.</p>
+<input id="g-search" placeholder="Search a term, e.g. GELU, softmax, CSRF…" autocomplete="off">
+<div id="g-count" class="whint" style="margin-top:8px"></div>
+<div id="g-list"></div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// [term, meaning, chapter file]
+const G = [
+  ["Activation function", "The non-linear function after a layer's weighted sum, so networks can learn curves. Mine is GELU.", "01-neural-networks.html"],
+  ["Adam / AdamW", "Optimizer that keeps a running average of each weight's gradient (momentum) and its squared size, giving each weight its own step size. AdamW applies weight decay separately. I used betas (0.9, 0.95), weight decay 0.1.", "05-training.html"],
+  ["Advantage (GRPO)", "How much better an answer's reward was than its group's average: (reward − mean) / std.", "10-grpo.html"],
+  ["AMP (mixed precision)", "Running most maths in float16 for speed and memory, keeping sensitive values in float32. Used with a GradScaler on the Kaggle T4.", "05-training.html"],
+  ["Argmax", "The position of the largest value. Greedy decoding picks the argmax of the logits.", "06-generation.html"],
+  ["Attention", "Lets each token gather information from earlier tokens, weighted by how relevant they are: softmax(QKᵀ/√d)·V.", "04-attention.html"],
+  ["Autoregressive", "Generating one token at a time, feeding each output back in.", "06-generation.html"],
+  ["Backpropagation", "Computing the gradient of the loss for every weight with the chain rule, from the output backwards (loss.backward()).", "01-neural-networks.html"],
+  ["Base model", "My GPT after pretraining only (out/general): continues text, can't answer questions well.", "05-training.html"],
+  ["Batch / batch size", "The examples processed together in one step. Pretraining: 64 sequences × 256 tokens = 16,384 tokens.", "05-training.html"],
+  ["Bias (parameter)", "A learned number added after the weighted sum, shifting the output.", "01-neural-networks.html"],
+  ["block_size", "The context window: 256 tokens is the most my model can look back.", "03-transformer.html"],
+  ["BPE (Byte Pair Encoding)", "Tokenizer training that repeatedly merges the most frequent pair into a new token. Mine is byte-level with 8,192 tokens.", "02-tokens.html"],
+  ["Catastrophic forgetting", "New training overwriting old knowledge. Reduced with a small learning rate and few steps.", "07-finetuning.html"],
+  ["Causal mask", "Hides future tokens in attention (scores set to −∞), so a token only sees itself and earlier tokens.", "04-attention.html"],
+  ["Checkpoint (ckpt.pt / last.pt)", "A saved model file. ckpt.pt = best validation loss; last.pt = latest, with optimizer state, for resuming.", "05-training.html"],
+  ["Contrastive learning", "Training pairs to be close and non-pairs to be far apart. Used for my embedding model with in-batch negatives.", "09-embeddings.html"],
+  ["Context (RAG)", "The 3 search sentences put in front of the question: Context: [1] … [2] … [3] …", "08-rag.html"],
+  ["Cosine similarity", "The cosine of the angle between two vectors: 1 same direction, 0 unrelated. With length-1 vectors it's the dot product.", "09-embeddings.html"],
+  ["Cosine decay", "Learning rate that falls along a cosine curve: mine from 6e-4 to 6e-5 after warm-up.", "05-training.html"],
+  ["Cross-entropy", "The loss: −ln(probability given to the correct token), averaged. Random guessing over 8,192 tokens = 9.01.", "05-training.html"],
+  ["CSRF", "Cross-Site Request Forgery: another site making your logged-in browser send requests. Blocked by a secret per-session token.", "12-app.html"],
+  ["Codespace", "A cloud Linux container from GitHub, set up from devcontainer.json. Boop's server.", "14-deployment.html"],
+  ["Container / Docker", "An isolated environment with the app and all it needs, built from an image, so it runs the same anywhere.", "14-deployment.html"],
+  ["Decoder-only", "A Transformer with only masked self-attention that predicts the next token, like GPT.", "03-transformer.html"],
+  ["Distractor", "A wrong but related sentence in RAFT training data, so the model learns to choose the right one.", "08-rag.html"],
+  ["Dropout", "Randomly zeroing some activations during training to reduce overfitting. 0 in pretraining, 0.1 in fine-tuning.", "01-neural-networks.html"],
+  ["Embedding", "A learned vector for a token (token embedding, 768 numbers) or a whole sentence (my embedding model).", "09-embeddings.html"],
+  ["Epoch", "One full pass over the training data. The embedding model trained for 2 epochs.", "09-embeddings.html"],
+  ["Feed-forward layer", "Per-token MLP in each block: 768 → 3,072 → GELU → 768.", "03-transformer.html"],
+  ["Fine-tuning", "Continuing to train a pretrained model on a smaller task-specific dataset.", "07-finetuning.html"],
+  ["Flask", "The Python web framework Boop is built with: routes, templates, sessions.", "12-app.html"],
+  ["float16 / float32", "Number formats with 16 or 32 bits. float16 is faster and smaller but less precise.", "05-training.html"],
+  ["Foreign key", "A column pointing to another table's primary key, like pets.user_id → users.id.", "13-database.html"],
+  ["GELU", "Gaussian Error Linear Unit, x·Φ(x): a smooth ReLU that lets small negatives through slightly. My activation.", "01-neural-networks.html"],
+  ["Generation", "Producing text with the model, token by token, using generate().", "06-generation.html"],
+  ["Gradient", "How much the loss changes if a weight changes a little; the direction of steepest increase.", "01-neural-networks.html"],
+  ["Gradient clipping", "Scaling the gradients down if their total norm is above a limit (1.0) to avoid huge updates.", "05-training.html"],
+  ["Gradient descent", "Updating weights opposite to the gradient: w = w − lr × gradient.", "01-neural-networks.html"],
+  ["GradScaler", "Multiplies the loss before backward so float16 gradients don't underflow, then unscales them.", "05-training.html"],
+  ["Greedy decoding", "Always picking the most likely token (temperature 0). Boop uses it.", "06-generation.html"],
+  ["GRPO", "Group Relative Policy Optimization: RL where the model tries several answers per question and above-average ones are reinforced. 80% → 84%.", "10-grpo.html"],
+  ["gunicorn", "Production WSGI server running Boop: 1 worker, 8 threads, timeout 300 s.", "14-deployment.html"],
+  ["Hallucination", "A model stating false things confidently. Reduced in Boop with RAG, copying, checks and 'not found'.", "08-rag.html"],
+  ["Hash (password)", "One-way scrambling of a password (scrypt with salt). The real password is never stored.", "12-app.html"],
+  ["Head (attention head)", "One attention calculation with its own Q, K, V. I have 12 heads of size 64.", "04-attention.html"],
+  ["Hugging Face", "Platform for models and datasets. My private model repo holds the checkpoints; the tokenizers library trained my BPE.", "14-deployment.html"],
+  ["Hybrid search", "Combining word search (TF-IDF) and meaning search (embeddings): word + 0.6 × max(0, cos − 0.3).", "08-rag.html"],
+  ["Hyperparameter", "A setting chosen before training: learning rate, batch size, layers, heads, dropout.", "01-neural-networks.html"],
+  ["IDF", "Inverse document frequency: log(total sentences / sentences with the word). Rare words score higher.", "08-rag.html"],
+  ["In-batch negatives", "Using the other pairs in a batch as wrong answers: 127 free negatives per question with batch 128.", "09-embeddings.html"],
+  ["Inference", "Using a trained model to make predictions (answering), as opposed to training.", "06-generation.html"],
+  ["Initialization", "Starting values of the weights: normal with std 0.02, biases 0.", "03-transformer.html"],
+  ["Inverted index", "A map from each word to the sentences containing it, so only matching sentences are scored.", "08-rag.html"],
+  ["Jinja", "Flask's template language: HTML with {{ values }} and {% loops %}, escaped automatically.", "12-app.html"],
+  ["Key (K)", "In attention, what a token offers to be matched against queries.", "04-attention.html"],
+  ["KL divergence / penalty", "A measure of how different two probability distributions are. In GRPO it keeps the model close to v4 (beta 0.04).", "10-grpo.html"],
+  ["KV cache", "Storing earlier tokens' keys and values so each new token needs only one position computed. My planned speed-up.", "06-generation.html"],
+  ["LayerNorm", "Normalises each token's vector to mean 0, variance 1, then learned scale and shift. Pre-norm in my blocks, plus ln_f.", "03-transformer.html"],
+  ["Learning rate", "How big each update step is. Pretraining 6e-4, fine-tuning 1e-4, embeddings 3e-5, GRPO 2e-6.", "05-training.html"],
+  ["Logits", "The raw scores before softmax: 8,192 per position from lm_head.", "03-transformer.html"],
+  ["lm_head", "The final Linear 768 → 8,192 that gives next-token scores; its weight is tied to the token embedding.", "03-transformer.html"],
+  ["Loss", "One number saying how wrong the model is; training minimises it.", "01-neural-networks.html"],
+  ["Loss masking (SFT)", "Counting only answer tokens in the loss; question positions get target −100.", "07-finetuning.html"],
+  ["Mean pooling", "Averaging all token vectors to get one sentence vector (ignoring padding).", "09-embeddings.html"],
+  ["memmap", "Opening a huge file on disk like an array, reading only the parts needed.", "02-tokens.html"],
+  ["MIN_SCORE", "0.15: below this best search score, Boop says 'not found' instead of guessing.", "08-rag.html"],
+  ["Multi-head attention", "Several attention heads in parallel, concatenated and projected.", "04-attention.html"],
+  ["n_embd", "The hidden size: 768 numbers per token.", "03-transformer.html"],
+  ["NDJSON", "Newline-delimited JSON: one JSON object per line. Boop streams its thinking steps this way.", "12-app.html"],
+  ["Neuron", "A unit computing activation(weights · inputs + bias).", "01-neural-networks.html"],
+  ["Normalise (vector)", "Scaling a vector to length 1 (F.normalize).", "09-embeddings.html"],
+  ["ON DELETE CASCADE", "Deleting a row also deletes the rows that reference it.", "13-database.html"],
+  ["on_topic()", "Checks a question contains pet words; otherwise Boop doesn't search or ask the model.", "08-rag.html"],
+  ["Optimizer", "The algorithm that updates the weights from the gradients (AdamW).", "05-training.html"],
+  ["Overfitting", "Doing well on training data but worse on new data. Watched with validation loss.", "01-neural-networks.html"],
+  ["Parameter", "A learned number (weight or bias). My GPT has 98,610,176.", "03-transformer.html"],
+  ["Perplexity", "e^loss: as if choosing among that many equally likely tokens. Mine ≈ 17.6.", "11-results.html"],
+  ["Policy", "In RL, the model that chooses actions (here, the next token).", "10-grpo.html"],
+  ["Position embedding", "A learned vector for each position 0–255, added to the token embedding.", "03-transformer.html"],
+  ["PPO", "Proximal Policy Optimization: ChatGPT's original RL method, needing a reward model and value model.", "10-grpo.html"],
+  ["Pre-norm", "LayerNorm before attention and feed-forward inside each block.", "03-transformer.html"],
+  ["Pretraining", "Training from random weights on lots of general text to predict the next token.", "05-training.html"],
+  ["Primary key", "A column that uniquely identifies each row (id).", "13-database.html"],
+  ["Prompt", "The text given to the model. RAG prompt: Context + Question + 'Answer:'.", "08-rag.html"],
+  ["Query (Q)", "In attention, what a token is looking for.", "04-attention.html"],
+  ["RAFT", "Training data with 1 correct sentence + distractors, so the model learns to pick and copy the right one.", "08-rag.html"],
+  ["RAG", "Retrieval-Augmented Generation: search checked sources, then answer from them.", "08-rag.html"],
+  ["ReLU", "max(0, x): the simplest activation, with a sharp corner at 0.", "01-neural-networks.html"],
+  ["Residual connection", "x = x + layer(x): adds a layer's output to its input; makes deep networks trainable.", "03-transformer.html"],
+  ["Reward", "In RL, the score an answer gets. GRPO reward: 1 if it copied the right sentence, else 0.", "10-grpo.html"],
+  ["Safety net", "If the model's answer isn't ≥ 80% copied from one source, Boop shows the top search result instead.", "12-app.html"],
+  ["Safety rule", "If a fact-sheet line won the search clearly (≥ 1.2×) but the model copied a weaker one, show the fact-sheet line.", "12-app.html"],
+  ["Sampling", "Picking the next token randomly by its probability (torch.multinomial).", "06-generation.html"],
+  ["scaled_dot_product_attention", "PyTorch's fast fused attention function; I use it with is_causal=True.", "04-attention.html"],
+  ["Session (cookie)", "A signed cookie remembering who is logged in.", "12-app.html"],
+  ["SFT", "Supervised fine-tuning, here with loss masking on the answers.", "07-finetuning.html"],
+  ["Softmax", "Turns scores into probabilities that sum to 1: e^xᵢ / Σ e^xⱼ.", "03-transformer.html"],
+  ["SQL injection", "Typing SQL into a form to change a query. Prevented with ? placeholders.", "13-database.html"],
+  ["SQLite", "A database in one file (boop.db), built into Python.", "13-database.html"],
+  ["Streaming", "Sending a response piece by piece as it's ready, instead of all at the end.", "12-app.html"],
+  ["Temperature", "Divides logits before softmax: low = sharper/safer, high = flatter/more random, 0 = greedy. Also 0.05 in contrastive training.", "06-generation.html"],
+  ["TF (term frequency)", "How often a word appears in a sentence.", "08-rag.html"],
+  ["TF-IDF", "Word weight = TF × IDF; my from-scratch word search.", "08-rag.html"],
+  ["Token", "A piece of text (a word, part of a word or a byte) with an id between 0 and 8,191.", "02-tokens.html"],
+  ["Tokenizer", "Turns text into token ids and back. Mine: byte-level BPE, 8,192 tokens.", "02-tokens.html"],
+  ["Top-1 / top-5 accuracy", "Whether the right answer is ranked first / in the first five. Embedding: 20.8% → 72.2% top-1.", "09-embeddings.html"],
+  ["Transformer", "The architecture of GPT: blocks of attention and feed-forward with residuals and LayerNorm.", "03-transformer.html"],
+  ["uint16", "Unsigned 16-bit integer (0–65,535): how my token ids are stored, 2 bytes each.", "02-tokens.html"],
+  ["Validation set", "Held-out data never trained on, used to measure real performance (10% of the text).", "05-training.html"],
+  ["Value (V)", "In attention, the information a token passes on when attended to.", "04-attention.html"],
+  ["Vocabulary", "All tokens the tokenizer knows: 8,192.", "02-tokens.html"],
+  ["Warm-up", "Slowly raising the learning rate at the start (1,000 steps) for stable training.", "05-training.html"],
+  ["Weight", "A learned number multiplying an input; most of the 98.6 M parameters.", "01-neural-networks.html"],
+  ["Weight decay", "Gently shrinking weights each step to prevent overfitting (0.1, on 2-D weights only).", "05-training.html"],
+  ["Weight tying", "lm_head shares the token embedding's weight matrix; saves 6,291,456 parameters.", "03-transformer.html"],
+  ["WSGI", "The standard interface between Python web apps and web servers like gunicorn.", "14-deployment.html"],
+  ["XSS", "Cross-site scripting: injecting script into a page. Prevented by Jinja escaping and textContent.", "12-app.html"],
+];
+const title = Object.fromEntries(PAGES.filter((p) => p.file).map((p) => [p.file, (p.num ? p.num + ". " : "") + p.title]));
+function draw() {
+  const q = $("#g-search").value.trim().toLowerCase();
+  const rows = G.filter(([t, m]) => !q || t.toLowerCase().includes(q) || m.toLowerCase().includes(q)).sort((a, b) => a[0].localeCompare(b[0]));
+  let html = "", letter = "";
+  rows.forEach(([t, m, f]) => {
+    const L = t[0].toUpperCase();
+    if (L !== letter && !q) { letter = L; html += `<div class="g-letter">${L}</div>`; }
+    html += `<div class="g-item"><b class="term-name"></b><a class="g-ch" href="${f}">→ ${title[f] || f}</a><div class="g-m"></div></div>`;
+  });
+  $("#g-list").innerHTML = html;
+  $("#g-list").querySelectorAll(".g-item").forEach((el, i) => { el.querySelector(".term-name").textContent = rows[i][0]; el.querySelector(".g-m").textContent = rows[i][1]; });
+  $("#g-count").textContent = `${rows.length} of ${G.length} terms`;
+}
+$("#g-search").addEventListener("input", draw); draw();
+</script>
+</body></html>

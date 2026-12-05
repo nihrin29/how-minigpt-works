@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG: search + read + answer · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 2 · Chapter 8</div>
+<h1>RAG: search + read + answer</h1>
+<p class="lead"><b>RAG (Retrieval-Augmented Generation)</b> stops the model from making things up. Instead of answering from memory, Boop first <b>searches</b> a library of checked sentences, gives the best 3 to my GPT, and my GPT <b>copies the sentence that answers</b>, or says "I couldn't find this". Every answer shows its source.</p>
+
+<h2>1. Why RAG?</h2>
+<p>The pet fine-tune answered "Yes, dogs can eat chocolate!" A 98.6 M model can't store facts reliably. With RAG the <b>facts live in the library</b>, and the model only needs one skill: <b>read 3 sentences and pick the right one</b>. That skill is small enough for my model to learn well.</p>
+<div class="analogy">An open-book exam. The student (my GPT) doesn't need to memorise the textbook. A librarian (the search) opens the book at the right pages, and the student reads them and quotes the answer.</div>
+<div class="widget">
+  <div class="wtitle">The RAG pipeline</div>
+  <div class="whint">Press Play.</div>
+  <button class="btn" id="rag-play">Play</button>
+  <svg id="ragflow" viewBox="0 0 900 200" width="100%"></svg>
+  <div class="out" id="rag-out"></div>
+</div>
+
+<h2>2. The library</h2>
+<p><code>build_knowledge.py</code> collected ~20,200 passages from open, trusted sources, each saved with its source and link:</p>
+<table>
+  <tr><th>Source</th><th class="num">Passages</th><th>What / licence</th></tr>
+  <tr><td><b>My own fact sheet</b> (<code>knowledge/pet_facts.md</code>)</td><td class="num">216 lines</td><td>short facts in my own words: toxic foods and plants, emergencies, urine, skin, teeth, vaccines, strays, pet-proofing, human medicines…</td></tr>
+  <tr><td>Big Red Bark Chat (Cornell)</td><td class="num">12,385</td><td>real owner questions + vet-assistant answers (MIT)</td></tr>
+  <tr><td>Pets Stack Exchange</td><td class="num">6,156</td><td>questions + best human answer (CC BY-SA)</td></tr>
+  <tr><td>Wikipedia (~70 articles)</td><td class="num">1,473</td><td>pet diseases, toxins, care (CC BY-SA)</td></tr>
+  <tr><td>FDA, EPA, WHO pages</td><td class="num">25</td><td>pet poisons, flea products, rabies (public / CC)</td></tr>
+</table>
+<p>The search works on <b>single sentences</b>, not whole passages, because 3 sentences fit in my model's 256-token window. <code>SentenceRetriever</code> splits everything into about <b>67,000 sentences</b>:</p>
+<ul>
+  <li><b>Fact-sheet lines</b> are kept whole (they are already short facts).</li>
+  <li><b>Q&A answers</b> (Big Red Bark, Stack Exchange): the first 4 useful sentences of each answer. Each is <i>searched</i> together with its question (the "match" text) but <i>shown</i> alone.</li>
+  <li><b>Filters</b> drop sentences that carry no information: chat filler ("Great question!", "Thanks for reaching out"), questions, emoji headings, list headers ("Here's what to do: 1.") and empty intros ("…can happen for several different reasons").</li>
+  <li>The fact sheet is read straight from <code>pet_facts.md</code> when the app starts, so adding a fact only needs a restart.</li>
+</ul>
+
+<h2>3. Word search: TF-IDF (written from scratch)</h2>
+<p><b>TF-IDF</b> scores how well a sentence matches the question by shared words, where <b>rare words count more</b>:</p>
+<ul>
+  <li><b>TF</b> (term frequency): how often the word is in this sentence → weight <code>1 + log(count)</code>.</li>
+  <li><b>IDF</b> (inverse document frequency): rare across the library = important → <code>log((N+1)/(df+1)) + 1</code>. "garlic" is rare (high IDF); "the" is everywhere (low IDF, and removed as a stop word anyway).</li>
+  <li>Each sentence and the question become vectors of TF×IDF numbers; the score is their <b>cosine similarity</b> (0 = nothing shared, 1 = identical).</li>
+</ul>
+<p>Before counting, every word is cleaned by <code>words()</code>: lower-case, remove stop words ("the", "my", "is"…), simple <b>stemming</b> (puppies → puppy, kittens → kitten) and a same-meaning map (pee → urine, vaccinated → vaccine, mould ↔ mold, diarrhoea → diarrhea, ate → eat…).</p>
+<div class="widget">
+  <div class="wtitle">TF-IDF on a mini library</div>
+  <div class="whint">Type a question. Each sentence gets a word score; matched words are highlighted. (A small library of 6 sentences, same formula as my code.)</div>
+  <div class="controls"><input type="text" id="tf-q" style="flex:1;min-width:260px" value="can my cat eat garlic"><button class="btn" id="tf-go">Search</button></div>
+  <div id="tf-out"></div>
+</div>
+<div class="file">rag.py · word_scores (the core)</div>
+<pre class="code">q = Counter(words(question))
+qvec = {w: (1 + math.log(tf)) * self.idf[w] for w, tf in q.items() if w in self.idf}
+norm = math.sqrt(sum(v * v for v in qvec.values())) or 1.0
+scores = defaultdict(float)
+for w, qv in qvec.items():
+    for i, pv in self.index[w]:
+        scores[i] += (qv / norm) * pv</pre>
+<ul class="explain">
+  <li><code>words(question)</code><span>Clean the question: lower-case, stop words removed, stemmed.</span></li>
+  <li><code>(1 + log(tf)) * idf</code><span>The question's TF-IDF vector.</span></li>
+  <li><code>norm</code><span>Its length, used to normalise (cosine similarity).</span></li>
+  <li><code>self.index[w]</code><span>An <b>inverted index</b>: for each word, the sentences that contain it (and their weight). Only those sentences are scored, which makes searching 67,000 sentences fast.</span></li>
+  <li><code>scores[i] += …</code><span>Add up the products: the cosine similarity of question and sentence i.</span></li>
+</ul>
+
+<h2>4. Meaning search: my embedding model</h2>
+<p>Word search fails when owners use other words: "my cat fell from the 5th floor" shares almost no words with "cats can be badly injured in falls, especially from balconies". So a copy of my GPT was trained to turn sentences into <b>768 "meaning numbers"</b>, where similar meanings get similar numbers. <a href="09-embeddings.html">Chapter 9 explains how →</a></p>
+
+<h2>5. Hybrid search: words + meaning</h2>
+<p style="text-align:center;font:17px var(--mono)">score = word_score + 0.6 × max(0, meaning_similarity − 0.3)</p>
+<ul>
+  <li>Candidates = every sentence sharing a word with the question + the 100 closest in meaning.</li>
+  <li>Only meaning similarity <b>above 0.3</b> (the "unrelated" level for my model) adds points, so random sentences don't get any.</li>
+  <li>The weight <b>0.6</b> was tuned on 26 questions with known answers: words only 17/26 → words + meaning <b>24/26</b>.</li>
+  <li>For the meaning part only, the question is <b>cleaned</b>: ages, weights, numbers and names are removed ("My Boston terrier Lily ate two grapes" → "My terrier ate two grapes"), so "Lily" isn't matched to lilies.</li>
+</ul>
+<div class="widget">
+  <div class="wtitle">Combine the two scores</div>
+  <div class="whint">Move the word and meaning scores of one sentence.</div>
+  <div class="controls">
+    <label>word score <input type="range" id="hw" min="0" max="1" step="0.01" value="0.10"><b id="hwv"></b></label>
+    <label>meaning similarity <input type="range" id="hm" min="0" max="1" step="0.01" value="0.78"><b id="hmv"></b></label>
+    <label><input type="checkbox" id="hfact" checked> fact-sheet line (× 1.8)</label>
+  </div>
+  <div class="out" id="hout"></div>
+</div>
+
+<h2>6. Rules on top of the score</h2>
+<table>
+  <tr><th>Rule</th><th>Effect</th><th>Why</th></tr>
+  <tr><td>Trusted sources first</td><td>fact sheet × 1.8 · WHO/FDA/EPA × 1.3 · Wikipedia × 1.0 · Big Red Bark × 0.8 · Stack Exchange × 0.75</td><td>checked facts should beat forum chat</td></tr>
+  <tr><td>Right animal</td><td>× 0.5 for a sentence only about dogs when the question is about cats (and vice versa)</td><td>"Can my cat eat garlic?" must not get a dog-only fact</td></tr>
+  <tr><td>Question type</td><td>"why / what causes / is it serious" → explaining sentences × 1.3, bare "see a vet" × 0.8 · "what should I do" → advice × 1.3</td><td>similarity alone doesn't know what KIND of answer is wanted</td></tr>
+  <tr><td>Word coverage</td><td>× (0.5 + 0.5 × share of the question's words found)</td><td>sentences with more of the question's words are better</td></tr>
+  <tr><td>Short sentences</td><td>× 0.75 if under 8 words</td><td>very short sentences get unfairly high cosine scores</td></tr>
+  <tr><td>No duplicates</td><td>the same sentence only once in the top 3</td><td>the model should see 3 different sentences</td></tr>
+</table>
+
+<h2>7. Teaching the model to read: the RAG fine-tune (RAFT-style)</h2>
+<p>The model had to learn a new skill: read numbered sentences and copy the one that answers. Every training example looks exactly like what the app gives it:</p>
+<pre class="code">Context: [1] Onions, garlic, leeks and chives damage red blood cells in dogs and cats.
+[2] Lilies are extremely dangerous to cats.
+[3] Fresh water should always be available.
+Question: Can my cat eat garlic?
+Answer: Onions, garlic, leeks and chives damage red blood cells in dogs and cats.&lt;|endoftext|&gt;</pre>
+<ul>
+  <li><b>1 correct sentence + 2 distractors</b> (wrong but similar sentences), like RAFT (Retrieval-Augmented Fine-Tuning). The model learns to ignore irrelevant text.</li>
+  <li><b>18% "not found" examples</b>: none of the 3 sentences answers, and the target is "I couldn't find this in my sources. Please ask a vet." The model learns not to guess.</li>
+  <li>The answer is always <b>copied</b> from the context, never a bare "Yes"/"No".</li>
+  <li>Loss masking (<code>--sft</code>): only the answer counts in the loss.</li>
+</ul>
+<table>
+  <tr><th>Data (v4)</th><th class="num">Examples</th><th>What it teaches</th></tr>
+  <tr><td>Pet question templates (17+ topics)</td><td class="num">3,651</td><td>real-style pet questions answered from my sources</td></tr>
+  <tr><td>SQuAD</td><td class="num">11,222</td><td>general reading: find the sentence that holds the answer</td></tr>
+  <tr><td>BoolQ</td><td class="num">5,000</td><td>yes/no questions answered with the most relevant sentence</td></tr>
+  <tr><td>Pets Stack Exchange</td><td class="num">4,000</td><td>real owner questions with distractors</td></tr>
+  <tr><td><b>Total</b></td><td class="num"><b>23,873</b></td><td>18% "not found"</td></tr>
+</table>
+<h3>Four versions</h3>
+<table>
+  <tr><th>Version</th><th>Change</th><th>Result</th></tr>
+  <tr><td>v1</td><td>whole passages as context</td><td>read the context only partly</td></tr>
+  <tr><td>v2</td><td>+ BoolQ with bare Yes/No answers</td><td>❌ answered "Yes." to chocolate and lilies: it learned to guess yes/no</td></tr>
+  <tr><td>v3</td><td>RAFT: copy a sentence, distractors, 18% not found, greedy decoding</td><td>9/10 on its own test, but 17/28 on a wider test</td></tr>
+  <tr><td><b>v4</b></td><td>correct sentence at [1] in 60% of examples (like real search), +15 topics</td><td>✅ <b>44/44</b> on my test questions</td></tr>
+</table>
+<div class="term"><b>Why put the right answer at [1] 60% of the time?</b> In real use the search usually ranks the right sentence first. v3 had the correct sentence at a random position, so it sometimes picked [2] or [3] even when [1] was right. Training with the real pattern (but still 40% elsewhere) fixed that.</div>
+
+<h2>8. Answering a question: PetAssistant</h2>
+<div class="widget">
+  <div class="wtitle">Build the prompt</div>
+  <div class="whint">Pick a question to see the top 3 sentences, the exact prompt my GPT reads, and how much of the 256-token window it uses.</div>
+  <select id="bp-q"></select>
+  <div id="bp-out" style="margin-top:10px"></div>
+</div>
+<div class="file">rag_chat.py · the checks after the model answers</div>
+<pre class="code">if not on_topic(question):           # not a pet question: don't search, don't guess
+    return {"answer": NOT_FOUND, ...}
+found = self.retriever.search(search_query or question, k=k + skip)[skip:]
+if not found or found[0]["score"] < MIN_SCORE:     # 0.15: nothing related found
+    return {"answer": NOT_FOUND, ...}
+out = self.model.generate(ids, max_new_tokens=80, temperature=0, stop_id=self.tok.eot_id)
+...
+if overlaps[best] < 0.8 or len(aw) < 3:   # not really copied from the sources
+    return {"answer": found[0]["text"], ..., "note": "safety net: showed top source"}
+if best != 0 and "fact sheet" in top["source"] and top["score"] >= 1.2 * found[best]["score"]:
+    return {"answer": top["text"], ..., "note": "safety rule: trusted fact sheet line"}</pre>
+<ul class="explain">
+  <li><code>on_topic</code><span>No pet words (including breeds and body words)? Say "not found" without searching.</span></li>
+  <li><code>MIN_SCORE 0.15</code><span>If even the best sentence is a weak match, don't ask the model.</span></li>
+  <li><code>generate(…, temperature=0)</code><span>Greedy: copy the sentence deterministically, at most 80 tokens, stop at &lt;|endoftext|&gt;.</span></li>
+  <li><code>overlaps[best] &lt; 0.8</code><span><b>Safety net</b>: find which source the answer copied (word overlap). If it doesn't match any source well, show the best search result instead, so the model can't invent an answer.</span></li>
+  <li><code>safety rule</code><span>If the clear winner is my own fact-sheet line (≥ 1.2× the chosen one's score) but the model picked a weaker sentence, show the fact-sheet line.</span></li>
+</ul>
+<h3>Fuller answers: explanation + advice</h3>
+<p>An owner should understand <b>why</b>, not only hear "see a vet". After the model picks its sentence, <code>complete()</code> may add <b>one</b> more sentence from the other two:</p>
+<ul>
+  <li>The chosen sentence <b>doesn't explain</b> anything (e.g. only "see a vet") → an <b>explaining</b> sentence goes in front.</li>
+  <li>It explains but gives <b>no advice</b> → an <b>advice</b> sentence goes after.</li>
+  <li>"What should I do?" but no vet/action mentioned → the action sentence is added.</li>
+  <li>The extra sentence must be from a <b>trusted source</b> (not a forum), share at least <b>2 topic words</b>, and be about the <b>right animal</b>. Both sentences are cited ([1] [2]).</li>
+</ul>
+<div class="mine">Example: "Can my cat eat garlic?" → <i>"Onions, garlic, leeks and chives damage red blood cells in dogs and cats. Cooked, raw and powdered forms are all harmful. If your pet ate onion or garlic, call a vet, especially if it ate a lot or seems weak or has pale gums, because the damage to red blood cells can show a few days later."</i></div>
+
+<div class="viva">
+  <div class="q">What is RAG?</div>Retrieval-Augmented Generation: retrieve relevant text from a knowledge source, put it in the prompt, and let the model answer from it. It reduces hallucination and lets me show sources.
+  <div class="q">Why not just fine-tune the facts into the model?</div>I tried: the pet fine-tune made facts up. A small model can't memorise facts reliably; with RAG, facts are looked up and can be updated without retraining.
+  <div class="q">How does your search work?</div>Hybrid: TF-IDF word score (written from scratch, inverted index, cosine) + my embedding model's meaning score, then rules: trusted sources, right animal, question type.
+  <div class="q">What is RAFT?</div>Retrieval-Augmented Fine-Tuning: training examples with the correct passage plus distractors, so the model learns to use the right context and ignore the rest. I also added 18% "not found" examples.
+  <div class="q">What stops Boop from making things up?</div>The answer must be copied from a source (≥ 80% word overlap) or the safety net shows the top source; low search scores give "not found"; the safety list and emergency banner don't depend on the model.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- pipeline animation ----------
+(function () {
+  const S = document.getElementById("ragflow");
+  const st = [["Question", "#e4eef9"], ["Search 67k sentences", "#e8f1ec"], ["Top 3", "#e8f1ec"], ["Prompt", "#fbe9df"], ["My GPT copies", "#fbe9df"], ["Checks", "#fbe3e0"], ["Answer + source", "#e4eef9"]];
+  const txt = ["\"Can my cat eat garlic?\"", "hybrid score for every sentence: words (TF-IDF) + meaning (embeddings), then rules", "the 3 best sentences, numbered [1] [2] [3]", "\"Context: [1]… [2]… [3]…\\nQuestion: …\\nAnswer:\"", "greedy decoding: it copies the sentence that answers (or says not found)", "copied from a source? trusted fact sheet? explanation + advice added?", "answer with citations [1] [2] and a sources panel"];
+  const nodes = st.map(([l, f], i) => {
+    const x = 10 + i * 127, g = svgEl("g");
+    g.append(svgEl("rect", { x, y: 60, width: 112, height: 70, rx: 12, fill: f, stroke: "#c9bfa8", "stroke-width": 1.5 }));
+    l.split(" ").reduce((rows, w) => { const r = rows[rows.length - 1]; (r && (r + " " + w).length < 13) ? rows[rows.length - 1] = r + " " + w : rows.push(w); return rows; }, []).forEach((ln, k, arr) => {
+      const t = svgEl("text", { x: x + 56, y: 99 + (k - (arr.length - 1) / 2) * 17, "text-anchor": "middle", "font-size": 13.5, "font-weight": 700 }); t.textContent = ln; g.append(t);
+    });
+    if (i) S.append(svgEl("line", { x1: x - 15, y1: 95, x2: x, y2: 95, stroke: "#9aa79e", "stroke-width": 3 }));
+    S.append(g); return g;
+  });
+  let timer;
+  document.getElementById("rag-play").onclick = () => {
+    clearInterval(timer); let i = 0;
+    const out = document.getElementById("rag-out"); out.textContent = "";
+    const step = () => { nodes.forEach((n, j) => { n.querySelector("rect").setAttribute("stroke", j === i ? "#d9622b" : "#c9bfa8"); n.querySelector("rect").setAttribute("stroke-width", j === i ? 3.5 : 1.5); }); out.textContent += (i ? "\n" : "") + `${st[i][0]}: ${txt[i]}`; i++; if (i >= st.length) clearInterval(timer); };
+    step(); timer = setInterval(step, 1300);
+  };
+})();
+
+// ---------- mini TF-IDF ----------
+const STOP = new Set("a an the and or of to in on for is are was it its my your can could should do does i you we they how what why when if not no be with as at by from".split(" "));
+const SAME = { pee: "urine", kittens: "kitten", cats: "cat", dogs: "dog", puppies: "puppy", ate: "eat", eating: "eat" };
+const stem = (w) => { w = SAME[w] || w; if (w.endsWith("ies") && w.length > 4) w = w.slice(0, -3) + "y"; else if (w.endsWith("s") && !w.endsWith("ss") && w.length > 3) w = w.slice(0, -1); return w; };
+const wordsOf = (t) => (t.toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => !STOP.has(w) && w.length > 1).map(stem);
+const lib = [
+  "Onions, garlic, leeks and chives damage red blood cells in dogs and cats.",
+  "Lilies are extremely dangerous to cats, even the pollen.",
+  "Chocolate is poisonous to dogs and cats.",
+  "Cats are obligate carnivores and need nutrients from meat.",
+  "Garlic is a plant in the onion family used in cooking.",
+  "Fresh water should always be available for your cat.",
+];
+const docs = lib.map(wordsOf), N = docs.length;
+const df = {}; docs.forEach((d) => new Set(d).forEach((w) => (df[w] = (df[w] || 0) + 1)));
+const idf = (w) => Math.log((N + 1) / ((df[w] || 0) + 1)) + 1;
+const vec = (ws) => { const c = {}; ws.forEach((w) => (c[w] = (c[w] || 0) + 1)); const v = {}; for (const w in c) v[w] = (1 + Math.log(c[w])) * idf(w); const n = Math.sqrt(Object.values(v).reduce((a, b) => a + b * b, 0)) || 1; for (const w in v) v[w] /= n; return v; };
+function runTF() {
+  const qw = wordsOf(document.getElementById("tf-q").value), qv = vec(qw.filter((w) => df[w]));
+  const res = docs.map((d, i) => { const dv = vec(d); let s = 0; for (const w in qv) s += (qv[w] || 0) * (dv[w] || 0); return [s, i]; }).sort((a, b) => b[0] - a[0]);
+  document.getElementById("tf-out").innerHTML = `<div class="out">question words after cleaning: ${qw.join(", ") || "(none)"}\nIDF: ${qw.map((w) => `${w}=${df[w] ? idf(w).toFixed(2) : "not in library"}`).join("  ")}</div>` +
+    res.map(([s, i]) => `<div style="display:flex;gap:10px;align-items:center;margin:6px 0"><div style="width:${Math.max(4, s * 220)}px;height:14px;border-radius:7px;background:#2d6a4f;flex:none"></div><b style="font:13px var(--mono);width:44px">${s.toFixed(2)}</b><span style="font-size:15px">${lib[i].replace(/[A-Za-z]+/g, (w) => (qw.includes(stem(w.toLowerCase())) ? `<mark style="background:#fbe9df">${w}</mark>` : w))}</span></div>`).join("");
+}
+document.getElementById("tf-go").onclick = runTF; document.getElementById("tf-q").addEventListener("change", runTF); runTF();
+
+// ---------- hybrid ----------
+function hy() {
+  const w = +document.getElementById("hw").value, m = +document.getElementById("hm").value, f = document.getElementById("hfact").checked;
+  document.getElementById("hwv").textContent = w.toFixed(2); document.getElementById("hmv").textContent = m.toFixed(2);
+  const base = w + 0.6 * Math.max(0, m - 0.3), tot = base * (f ? 1.8 : 1);
+  document.getElementById("hout").textContent = `word ${w.toFixed(2)} + 0.6 × max(0, ${m.toFixed(2)} − 0.30) = ${base.toFixed(3)}` + (f ? `\n× 1.8 (my fact sheet) = ${tot.toFixed(3)}` : "") +
+    (w < 0.15 && m > 0.6 ? "\n→ few shared words but a close meaning: word search alone would miss this sentence, hybrid search finds it." : "");
+}
+["hw", "hm", "hfact"].forEach((id) => document.getElementById(id).addEventListener("input", hy)); hy();
+
+// ---------- build the prompt ----------
+const examples = {
+  "Can my cat eat garlic?": [["Onions, garlic, leeks and chives damage red blood cells in dogs and cats. Cooked, raw and powdered forms are all harmful.", "fact sheet", 1.86], ["If your pet ate onion or garlic, call a vet, especially if it ate a lot or seems weak or has pale gums, because the damage to red blood cells can show a few days later.", "fact sheet", 1.52], ["Garlic toxicity can cause anemia in cats.", "Big Red Bark", 0.41]],
+  "My cat just fell from the 5th floor": [["Myth: cats always land safely on their feet. Fact: cats can be badly injured in falls, especially from balconies.", "fact sheet", 0.62], ["Keep windows and balconies closed or covered with a net, because cats can fall and be badly hurt, even from low floors.", "fact sheet", 0.58], ["A cat falling from up to 3 m (9.8 ft) can right itself and land on its paws.", "Wikipedia", 0.33]],
+  "Which phone should I buy?": null,
+};
+const sel = document.getElementById("bp-q");
+Object.keys(examples).forEach((q) => sel.insertAdjacentHTML("beforeend", `<option>${q}</option>`));
+function bp() {
+  const q = sel.value, f = examples[q], out = document.getElementById("bp-out");
+  if (!f) { out.innerHTML = `<div class="out">on_topic("${q}") = False → no pet words, so Boop doesn't search or ask the model:\n"I'm Boop, a pet care assistant, so I can only help with questions about pets."</div>`; return; }
+  const prompt = `Context: ${f.map((s, i) => `[${i + 1}] ${s[0]}`).join("\n")}\nQuestion: ${q}\nAnswer:`;
+  const toks = Math.round(prompt.split(/\s+/).length * 1.3);
+  out.innerHTML = `<table><tr><th>#</th><th>sentence</th><th>source</th><th class="num">score</th></tr>${f.map((s, i) => `<tr><td>[${i + 1}]</td><td>${s[0]}</td><td>${s[1]}</td><td class="num">${s[2].toFixed(2)}</td></tr>`).join("")}</table>
+    <pre class="code" style="white-space:pre-wrap">${prompt.replace(/</g, "&lt;")}</pre>
+    <div style="font-size:14px">≈ ${toks} / 256 tokens</div><div style="height:12px;border-radius:6px;background:#ece7da"><div style="height:12px;border-radius:6px;background:#d9622b;width:${Math.min(100, toks / 2.56)}%"></div></div>
+    <div class="out">My GPT copies [1] (greedy). ${q.includes("garlic") ? "[1] explains but gives no advice → complete() adds [2] after it." : "[1] explains the danger; the window-safety line [2] shares topic words (cats, fall, balconies) and gives advice → it is added."}</div>`;
+}
+sel.addEventListener("change", bp); bp();
+</script>
+</body></html>

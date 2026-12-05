@@ -88,6 +88,33 @@
 <div class="analogy">A football team loses a match. Backprop is the coach going backwards through every play to decide how much each player contributed to the loss, so each one knows exactly what to change.</div>
 <p>I never write the calculus myself: PyTorch's <b>autograd</b> records every operation in the forward pass and does the backward pass automatically when I call <code>loss.backward()</code>.</p>
 
+<h3>A worked example: what does a gradient of −24 mean?</h3>
+<p>Let's do backprop by hand on the smallest possible network: one input, one weight, no bias, no activation. The neuron is <code>y = w · x</code>. Take <b>x = 3</b> and <b>w = 2</b>, so the output is <b>y = 6</b>. We wanted 10, and the loss is the squared error <code>L = (y − 10)²</code> = (6 − 10)² = <b>16</b>.</p>
+<p>The question backprop answers is: <i>if I change w a little, how much does L change?</i> That is <code>∂L/∂w</code>. The chain rule splits it into two easy questions and multiplies the answers:</p>
+<p style="text-align:center;font:18px var(--mono)">∂L/∂w = ∂L/∂y × ∂y/∂w</p>
+<table>
+  <tr><th>Step</th><th>Question</th><th>Calculation</th><th>Answer</th></tr>
+  <tr><td>Part 1: <code>∂L/∂y</code></td><td>If the output moves a little, how much does the loss move?</td><td><code>2(y − 10) = 2(6 − 10)</code></td><td><b>−8</b></td></tr>
+  <tr><td>Part 2: <code>∂y/∂w</code></td><td>If the weight moves a little, how much does the output move?</td><td><code>y = w·x</code>, so it is just <code>x</code></td><td><b>3</b></td></tr>
+  <tr><td>Multiply</td><td>If the weight moves a little, how much does the loss move?</td><td><code>(−8) × 3</code></td><td><b>−24</b></td></tr>
+</table>
+<p>The gradient <b>−24</b> tells us two things. The <b>sign</b> gives the direction: minus means "if you <i>increase</i> w, the loss goes <i>down</i>". The <b>size</b>, 24, says how sensitive the loss is right now: near w = 2, every tiny bit you add to w lowers the loss about 24 times that much.</p>
+<p>We can check it with real numbers. Nudge w from 2 to <b>2.01</b>: then y = 3 × 2.01 = 6.03 and L = (6.03 − 10)² = <b>15.7609</b>. The loss fell by 0.2391, and the gradient predicted 24 × 0.01 = 0.24. Almost exactly right (it's only exact for infinitely small nudges, because the curve bends).</p>
+<div class="term"><b>Careful:</b> the gradient is <b>not</b> how much the weight changes. −24 is a slope (loss change per unit of weight change). How far we actually move is decided by the <b>learning rate</b>: <code>new w = w − lr × gradient</code>. With lr = 0.01 that's 2 − 0.01 × (−24) = <b>2.24</b>, a step in the right direction.</div>
+<div class="analogy">The gradient is like the steepness sign on a hill: "−24" says "the ground goes down steeply if you walk forward". It doesn't tell you how long a stride to take. The learning rate is your stride length.</div>
+<div class="widget">
+  <div class="wtitle">Play with the gradient</div>
+  <div class="whint">The curve is the loss for every value of w (x = 3, target 10). The orange line is the slope at your current w, and that slope is the gradient. Move w, nudge it, or take gradient-descent steps and watch the slope flatten as you reach the bottom.</div>
+  <div class="controls">
+    <label>w <input type="range" id="gx-w" min="0" max="6" step="0.01" value="2"><b id="gx-wv"></b></label>
+    <button class="btn ghost" id="gx-nudge">Nudge w by +0.01</button>
+    <button class="btn" id="gx-step">One step (lr 0.01)</button>
+    <button class="btn ghost" id="gx-reset">Back to w = 2</button>
+  </div>
+  <svg id="gx" viewBox="0 0 640 280" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="gx-out"></div>
+</div>
+
 <h2>8. The training step in my code</h2>
 <p>Everything above comes together in four lines that run 122,000 times:</p>
 <div class="file">train.py · the training loop</div>
@@ -111,6 +138,7 @@ scaler.step(optimizer)                  # 4. update the numbers</pre>
   <div class="q">Why do we need activation functions?</div>Without them, any number of layers collapses into one linear function. The non-linearity lets the network learn complex patterns. I use GELU.
   <div class="q">What is the difference between ReLU and GELU?</div>ReLU cuts negatives to exactly 0. GELU is smooth: x times the probability a normal variable is below x, so small negatives pass slightly. GPT-2 uses GELU.
   <div class="q">What does backpropagation do?</div>It computes the gradient of the loss with respect to every parameter using the chain rule, going backwards from the loss. PyTorch's autograd does it in <code>loss.backward()</code>.
+  <div class="q">What does a gradient of −24 mean?</div>Increasing that weight a little lowers the loss, about 24 times as much as the weight moved. It's a slope, not the step: the step is learning rate × gradient.
   <div class="q">What happens if the learning rate is too high?</div>Steps overshoot the minimum, the loss bounces or explodes. Too low, training is very slow. That's why I use warm-up and a cosine schedule.
 </div>
 
@@ -238,5 +266,58 @@ drawNeuron();
   };
   reset();
 })();
+
+// ---------- worked gradient example: y = w·x, L = (y − 10)² ----------
+(function () {
+  const S = document.getElementById("gx"), xin = 3, target = 10;
+  const L = (w) => (w * xin - target) ** 2;
+  const dL = (w) => 2 * (w * xin - target) * xin;          // chain rule: ∂L/∂y × ∂y/∂w
+  const X = (w) => 50 + w * 95, Y = (l) => 250 - l * 2.3;
+  S.append(svgEl("line", { x1: 50, y1: 250, x2: 620, y2: 250, stroke: "#c9bfa8" }));
+  S.append(svgEl("line", { x1: 50, y1: 10, x2: 50, y2: 250, stroke: "#c9bfa8" }));
+  for (let t = 0; t <= 6; t++) { const l = svgEl("text", { x: X(t), y: 268, "text-anchor": "middle", "font-size": 11, fill: "#7c887f" }); l.textContent = t; S.append(l); }
+  const lab = svgEl("text", { x: 60, y: 22, "font-size": 13, fill: "#4d5a52" }); lab.textContent = "loss L = (3w − 10)²        x-axis: the weight w"; S.append(lab);
+  let d = ""; for (let w = 0; w <= 6.001; w += 0.02) d += (d ? "L" : "M") + X(w).toFixed(1) + "," + Y(L(w)).toFixed(1);
+  S.append(svgEl("path", { d, fill: "none", stroke: "#1f4d3a", "stroke-width": 3 }));
+  const tan = svgEl("line", { stroke: "#d9622b", "stroke-width": 2.5, "stroke-dasharray": "6 4" }); S.append(tan);
+  const ball = svgEl("circle", { r: 8, fill: "#d9622b" }); S.append(ball);
+  const tl = svgEl("text", { "font-size": 13, "font-weight": 700, fill: "#d9622b" }); S.append(tl);
+  const slider = document.getElementById("gx-w"), out = document.getElementById("gx-out");
+  let note = "";
+  function draw() {
+    const w = parseFloat(slider.value), y = w * xin, l = L(w), g = dL(w);
+    document.getElementById("gx-wv").textContent = w.toFixed(2);
+    ball.setAttribute("cx", X(w)); ball.setAttribute("cy", Y(l));
+    const h = 0.9;   // draw the tangent from w − h to w + h
+    tan.setAttribute("x1", X(w - h)); tan.setAttribute("y1", Y(l - g * h));
+    tan.setAttribute("x2", X(w + h)); tan.setAttribute("y2", Y(l + g * h));
+    tl.setAttribute("x", Math.min(X(w) + 12, 520)); tl.setAttribute("y", Math.max(Y(l) - 14, 40)); tl.textContent = "slope = " + g.toFixed(2);
+    out.textContent =
+      `y = w·x = ${w.toFixed(2)} × 3 = ${y.toFixed(2)}        loss L = (${y.toFixed(2)} − 10)² = ${l.toFixed(4)}\n` +
+      `Part 1  ∂L/∂y = 2(y − 10) = ${(2 * (y - target)).toFixed(2)}\n` +
+      `Part 2  ∂y/∂w = x = 3\n` +
+      `gradient ∂L/∂w = ${(2 * (y - target)).toFixed(2)} × 3 = ${g.toFixed(2)}   → ` +
+      (Math.abs(g) < 0.05 ? "about 0: we're at the bottom, nothing left to improve." : g < 0 ? "negative: increasing w lowers the loss." : "positive: increasing w raises the loss, so decrease w.") +
+      (note ? "\n" + note : "");
+    note = "";
+  }
+  slider.addEventListener("input", draw);
+  document.getElementById("gx-nudge").onclick = () => {
+    const w = parseFloat(slider.value), before = L(w), g = dL(w);
+    slider.value = (w + 0.01).toFixed(2);
+    const after = L(parseFloat(slider.value));
+    note = `Nudged w ${w.toFixed(2)} → ${(w + 0.01).toFixed(2)}: loss ${before.toFixed(4)} → ${after.toFixed(4)} (changed by ${(after - before).toFixed(4)}). The gradient predicted ${g.toFixed(2)} × 0.01 = ${(g * 0.01).toFixed(4)}.`;
+    draw();
+  };
+  document.getElementById("gx-step").onclick = () => {
+    const w = parseFloat(slider.value), g = dL(w), nw = Math.min(6, Math.max(0, w - 0.01 * g));
+    slider.value = nw.toFixed(2);
+    note = `Gradient step: new w = ${w.toFixed(2)} − 0.01 × (${g.toFixed(2)}) = ${nw.toFixed(2)}. The step size came from lr × gradient, not the gradient alone.`;
+    draw();
+  };
+  document.getElementById("gx-reset").onclick = () => { slider.value = 2; draw(); };
+  draw();
+})();
+
 </script>
 </body></html>

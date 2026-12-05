@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it writes · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 6</div>
+<h1>How it writes (generation)</h1>
+<p class="lead">A trained GPT doesn't write a whole sentence at once. It predicts <b>one token</b>, adds it to the text, and repeats. This is called <b>autoregressive</b> generation. How the next token is picked from the probabilities makes a big difference.</p>
+
+<h2>1. One token at a time</h2>
+<ol>
+  <li>Give the model the text so far (at most the last <b>256</b> tokens: its window).</li>
+  <li>The model outputs 8,192 logits for the <b>last</b> position only (we only need the next token).</li>
+  <li>Divide the logits by the <b>temperature</b>, apply softmax → probabilities.</li>
+  <li>Pick one token: the most likely (<b>greedy</b>) or a random one by probability (<b>sampling</b>).</li>
+  <li>Append it and go back to step 1. Stop at <code>&lt;|endoftext|&gt;</code> or after a maximum number of tokens.</li>
+</ol>
+
+<h2>2. Temperature: how adventurous?</h2>
+<p>Temperature divides the logits before softmax: <code>softmax(logits / T)</code>.</p>
+<ul>
+  <li><b>T &lt; 1</b>: the differences grow, so the top token gets even more probability (safer, more repetitive).</li>
+  <li><b>T = 1</b>: the model's original probabilities.</li>
+  <li><b>T &gt; 1</b>: the probabilities flatten (more creative, more mistakes).</li>
+  <li><b>T = 0</b>: always the single most likely token = <b>greedy</b> decoding.</li>
+</ul>
+<div class="widget">
+  <div class="wtitle">Temperature on a real-looking distribution</div>
+  <div class="whint">Text so far: "My cat likes to eat ___". Move the temperature.</div>
+  <div class="controls"><label>temperature <input type="range" id="temp" min="0" max="2" step="0.05" value="1"><b id="tempv"></b></label></div>
+  <svg id="tbars" viewBox="0 0 640 230" width="100%" style="max-width:640px"></svg>
+</div>
+
+<h2>3. Greedy vs sampling</h2>
+<div class="widget">
+  <div class="wtitle">Write with a toy model</div>
+  <div class="whint">A tiny made-up model continues the text. Greedy always takes the top word; sampling rolls a weighted dice each time. Press each a few times and compare.</div>
+  <div class="controls">
+    <button class="btn" id="g-greedy">Greedy (T = 0)</button>
+    <button class="btn ghost" id="g-sample">Sample (T = 1)</button>
+    <button class="btn ghost" id="g-hot">Sample (T = 1.8)</button>
+  </div>
+  <div class="out" id="g-out"></div>
+</div>
+<div class="mine">For <b>Boop</b> I use <b>temperature 0 (greedy)</b>. Boop's job is to <b>copy the right sentence</b> from its sources, not to be creative. Greedy is deterministic (the same question always gives the same answer) and avoids random wrong words, which matters for health advice. The base model's demo text used temperature 1 (sampling), to show its writing.</div>
+
+<h2>4. The code</h2>
+<div class="file">model.py · generate</div>
+<pre class="code">@torch.no_grad()
+def generate(self, idx, max_new_tokens, temperature=1.0, stop_id=None):
+    for _ in range(max_new_tokens):
+        idx_cond = idx[:, -self.block_size:]        # can only look back block_size tokens
+        logits, _ = self(idx_cond)
+        logits = logits[:, -1, :] / max(temperature, 1e-6)  # last position only
+        if temperature == 0:                        # greedy: always the most likely token
+            idx_next = logits.argmax(dim=-1, keepdim=True)
+        else:
+            probs = F.softmax(logits, dim=-1)       # scores -> probabilities
+            idx_next = torch.multinomial(probs, num_samples=1)  # pick one randomly
+        idx = torch.cat((idx, idx_next), dim=1)
+        if stop_id is not None and idx_next.item() == stop_id:
+            break
+    return idx</pre>
+<ul class="explain">
+  <li><code>@torch.no_grad()</code><span>No gradients needed when writing: faster and less memory.</span></li>
+  <li><code>idx[:, -self.block_size:]</code><span>Keep only the last 256 tokens: the model can't see further back.</span></li>
+  <li><code>logits[:, -1, :]</code><span>Only the last position's 8,192 scores matter for the next token.</span></li>
+  <li><code>/ max(temperature, 1e-6)</code><span>Apply temperature (the tiny number avoids dividing by zero).</span></li>
+  <li><code>argmax</code><span>Greedy: take the highest score.</span></li>
+  <li><code>torch.multinomial</code><span>Sampling: pick randomly, weighted by the probabilities.</span></li>
+  <li><code>torch.cat(...)</code><span>Append the new token to the text.</span></li>
+  <li><code>stop_id</code><span>Stop when the model writes <code>&lt;|endoftext|&gt;</code> (the end of an answer).</span></li>
+</ul>
+
+<h2>5. Why answers take ~10–18 seconds on the server</h2>
+<p>For every new token, my <code>generate</code> runs the whole model again on <b>all</b> the tokens so far (the ~110–150-token RAG prompt). Writing a 35-token answer means reading the prompt 35 times. On the free CPU server that's about <b>2.2 tokens per second</b> (measured on the Developer page).</p>
+<div class="term"><b>KV cache</b> (my planned improvement): the keys and values of earlier tokens never change, so they can be stored and reused. Each new token then needs only <b>one</b> position computed instead of the whole prompt, which makes generation several times faster. ChatGPT and every production model use it.</div>
+
+<div class="viva">
+  <div class="q">What does autoregressive mean?</div>The model generates one token at a time, each time feeding its own output back in as input.
+  <div class="q">What does temperature do?</div>Divides the logits before softmax: low temperature sharpens the distribution (safer), high flattens it (more random). T = 0 is greedy.
+  <div class="q">Why greedy decoding for Boop?</div>Boop must copy a sentence from checked sources. Greedy is deterministic and avoids random mistakes, which matters for health information.
+  <div class="q">Why is generation slow, and how would you fix it?</div>Each token re-processes the whole prompt. A KV cache stores past keys/values so only the new token is computed.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- temperature ----------
+const words = ["fish", "chicken", "treats", "grass", "rice", "shoes"];
+const logits = [3.0, 2.4, 1.9, 0.9, 0.5, -1.0];
+function drawT() {
+  const T = +document.getElementById("temp").value;
+  document.getElementById("tempv").textContent = T === 0 ? "0 (greedy)" : T.toFixed(2);
+  const p = T === 0 ? logits.map((l) => (l === Math.max(...logits) ? 1 : 0)) : softmax(logits, T);
+  const S = document.getElementById("tbars"); S.innerHTML = "";
+  p.forEach((pi, i) => {
+    S.append(svgEl("rect", { x: 110, y: 10 + i * 36, width: Math.max(1, pi * 470), height: 26, rx: 6, fill: i === 0 ? "#1f4d3a" : "#9fbcab" }));
+    const t = svgEl("text", { x: 100, y: 28 + i * 36, "text-anchor": "end", "font-size": 14, "font-weight": 600 }); t.textContent = words[i]; S.append(t);
+    const v = svgEl("text", { x: 116 + pi * 470, y: 28 + i * 36, "font-size": 13 }); v.textContent = (pi * 100).toFixed(1) + "%"; S.append(v);
+  });
+}
+document.getElementById("temp").addEventListener("input", drawT); drawT();
+
+// ---------- toy generation ----------
+const next = {   // a tiny "model": next-word scores
+  "my": [["dog", 2.5], ["cat", 2.3], ["vet", 0.8]], "dog": [["is", 2.2], ["likes", 1.9], ["ate", 1.2]], "cat": [["is", 2.0], ["likes", 2.0], ["sleeps", 1.4]],
+  "vet": [["is", 2.0], ["said", 1.6]], "is": [["happy", 2.2], ["hungry", 1.8], ["sick", 1.0]], "likes": [["fish", 2.1], ["to", 2.0], ["my", 0.6]],
+  "to": [["play", 2.2], ["sleep", 1.8], ["eat", 1.6]], "ate": [["my", 1.5], ["fish", 1.4], ["grass", 1.0]], "sleeps": [["all", 1.8], ["a", 1.4]],
+  "said": [["my", 2.0]], "happy": [[".", 3]], "hungry": [[".", 3]], "sick": [[".", 3]], "fish": [[".", 3]], "play": [[".", 3]], "sleep": [[".", 3]],
+  "eat": [["fish", 2.0], ["grass", 1.2]], "grass": [[".", 3]], "all": [["day", 3]], "day": [[".", 3]], "a": [["lot", 3]], "lot": [[".", 3]],
+};
+function gen(T) {
+  const out = ["my"];
+  while (out.length < 12) {
+    const opts = next[out[out.length - 1]]; if (!opts) break;
+    let pick;
+    if (T === 0) pick = opts.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+    else { const p = softmax(opts.map((o) => o[1]), T); let r = Math.random(), k = 0; while (r > p[k] && k < p.length - 1) { r -= p[k]; k++; } pick = opts[k][0]; }
+    out.push(pick); if (pick === ".") break;
+  }
+  return out.join(" ").replace(" .", ".");
+}
+const go = document.getElementById("g-out"); go.textContent = "Press a button.";
+document.getElementById("g-greedy").onclick = () => (go.textContent = "Greedy:       " + gen(0) + "\n" + go.textContent);
+document.getElementById("g-sample").onclick = () => (go.textContent = "Sample T=1:   " + gen(1) + "\n" + go.textContent);
+document.getElementById("g-hot").onclick = () => (go.textContent = "Sample T=1.8: " + gen(1.8) + "\n" + go.textContent);
+</script>
+</body></html>

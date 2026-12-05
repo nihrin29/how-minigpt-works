@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inside my Transformer · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 3</div>
+<h1>Inside my Transformer</h1>
+<p class="lead">My model is a <b>decoder-only Transformer</b>, the same design as GPT. It reads a sequence of token IDs and, at every position, predicts which token comes next. This page walks through every layer, the shape of the data at each step, and where all 98,610,176 parameters live.</p>
+
+<h2>1. My model's settings</h2>
+<table>
+  <tr><th>Setting</th><th>Value</th><th>Meaning</th></tr>
+  <tr><td><code>vocab_size</code></td><td class="num">8,192</td><td>how many different tokens exist</td></tr>
+  <tr><td><code>n_embd</code> (C)</td><td class="num">768</td><td>each token is represented by 768 numbers (the model's "width")</td></tr>
+  <tr><td><code>n_head</code></td><td class="num">12</td><td>attention heads per block (each head works with 768 / 12 = <b>64</b> numbers)</td></tr>
+  <tr><td><code>n_layer</code></td><td class="num">13</td><td>Transformer blocks stacked on top of each other (the "depth")</td></tr>
+  <tr><td><code>block_size</code> (T)</td><td class="num">256</td><td>context window: the model sees at most 256 tokens at once</td></tr>
+  <tr><td><code>gelu</code>, <code>tie</code>, <code>fast</code></td><td>True</td><td>GELU activation, weight tying, all heads computed at once</td></tr>
+  <tr><td>batch size (B)</td><td class="num">64</td><td>64 text chunks processed together in each training step</td></tr>
+</table>
+<div class="mine">GPT-2 Small has 768 width and 12 heads too, but 12 layers and 50,257 tokens (124 M parameters). Mine has one more layer, a much smaller vocabulary (8,192) and a shorter window (256 instead of 1,024), giving <b>98.6 M</b> parameters. These sizes fitted a free Kaggle T4 GPU.</div>
+
+<h2>2. The whole model at a glance</h2>
+<p>Click each part of the diagram to see what it does and the shape of the data there. (B = 64 sequences, T = 256 positions, C = 768 numbers.)</p>
+<div class="widget">
+  <div class="wtitle">My GPT, bottom to top</div>
+  <div class="whint">Click a box.</div>
+  <div style="display:grid;grid-template-columns:minmax(0,340px) 1fr;gap:16px;align-items:start" class="arch-grid">
+    <svg id="arch" viewBox="0 0 340 640" width="100%"></svg>
+    <div id="arch-info" class="box" style="margin:0"></div>
+  </div>
+</div>
+
+<h2>3. Embeddings: "what" and "where"</h2>
+<p>The model can't work with an ID like 3852 directly. The <b>token embedding table</b> is a big table with one row of 768 learned numbers per token (8,192 rows). Looking up a token = taking its row. Tokens with similar meanings end up with similar rows during training.</p>
+<p>But attention (next chapter) has no sense of order: "dog bites man" and "man bites dog" would look the same. So the model also has a <b>position embedding table</b>: one learned row of 768 numbers per position (0 to 255). The two rows are simply <b>added</b>: <code>x = token embedding + position embedding</code>.</p>
+<div class="widget">
+  <div class="wtitle">Token + position = the input vector</div>
+  <div class="whint">Pick a token and a position. Each bar is one of the 768 numbers (only the first 48 shown, values illustrative).</div>
+  <div class="controls">
+    <label>token <select id="emb-tok"><option>cat</option><option>dog</option><option>garlic</option><option>vet</option></select></label>
+    <label>position <input type="range" id="emb-pos" min="0" max="255" value="3"><b id="emb-posv"></b></label>
+  </div>
+  <svg id="emb" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+</div>
+
+<h2>4. The residual stream (the "highway")</h2>
+<p>Inside each block, the layers don't <i>replace</i> the vector, they <b>add</b> to it: <code>x = x + attention(…)</code> and <code>x = x + feedforward(…)</code>. The vector that travels through all 13 blocks is called the <b>residual stream</b>, and each layer writes a small edit onto it.</p>
+<p>Why it matters: during backpropagation, the "+" lets the gradient flow straight down the highway to the early layers without fading away. Without residual connections, deep networks are very hard to train.</p>
+<div class="analogy">A shared notebook passed down a line of 13 experts. Nobody erases it; each expert adds a note. At the end, the notebook holds everything they all contributed.</div>
+
+<h2>5. LayerNorm</h2>
+<p><b>Layer normalization</b> rescales each token's 768 numbers so they have <b>mean 0 and standard deviation 1</b>, then multiplies by a learned scale (γ) and adds a learned shift (β). That's 768 + 768 = 1,536 parameters per LayerNorm. It keeps the numbers in a healthy range, so training stays stable.</p>
+<p>My model uses <b>pre-norm</b> (like GPT-2): LayerNorm is applied <i>before</i> attention and before the feed-forward layer (<code>ln1</code>, <code>ln2</code>), plus one final LayerNorm (<code>ln_f</code>) after the last block.</p>
+<div class="widget">
+  <div class="wtitle">LayerNorm on one vector</div>
+  <div class="whint">Press Shuffle for a new random input. Watch the bars get centred around 0 with a similar spread.</div>
+  <button class="btn" id="ln-shuffle">Shuffle input</button>
+  <svg id="ln" viewBox="0 0 640 240" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="ln-out"></div>
+</div>
+
+<h2>6. Attention: tokens talk to each other</h2>
+<p>Attention is where each token <b>gathers information from the earlier tokens</b>. For example, "it" can look back and find out which animal "it" refers to. Each block has 12 attention heads working in parallel. This is the heart of the Transformer, so it gets <a href="04-attention.html">its own chapter →</a></p>
+
+<h2>7. Feed-forward (MLP): each token thinks alone</h2>
+<p>After attention, each token's vector goes through a small 2-layer network <b>on its own</b>: expand 768 → <b>3,072</b> numbers (4× wider), apply <b>GELU</b>, shrink back to 768. Attention <i>moves</i> information between tokens; the feed-forward layer <i>processes</i> it. Research suggests much of a model's factual knowledge is stored in these layers.</p>
+<div class="file">model.py · FeedForward</div>
+<pre class="code">self.net = nn.Sequential(
+    nn.Linear(n_embd, 4 * n_embd),      # 768 -> 3072
+    nn.GELU() if gelu else nn.ReLU(),
+    nn.Linear(4 * n_embd, n_embd),      # 3072 -> 768
+    nn.Dropout(dropout),
+)</pre>
+<ul class="explain">
+  <li><code>nn.Linear(768, 3072)</code><span>Expand: 2,359,296 weights + 3,072 biases.</span></li>
+  <li><code>nn.GELU()</code><span>The smooth activation (see chapter 1).</span></li>
+  <li><code>nn.Linear(3072, 768)</code><span>Shrink back: 2,359,296 weights + 768 biases.</span></li>
+  <li><code>nn.Dropout</code><span>Randomly drops values during training (0 in pretraining, 0.1 in fine-tuning).</span></li>
+</ul>
+
+<h2>8. One Transformer block</h2>
+<div class="file">model.py · Block.forward</div>
+<pre class="code">def forward(self, x):
+    x = x + self.sa(self.ln1(x))     # attention = communication
+    x = x + self.ffwd(self.ln2(x))   # feed-forward = computation
+    return x</pre>
+<ul class="explain">
+  <li><code>self.ln1(x)</code><span>Normalize first (pre-norm).</span></li>
+  <li><code>self.sa(...)</code><span>Self-attention: 12 heads gather information from earlier tokens.</span></li>
+  <li><code>x = x + ...</code><span>Residual connection: add the result onto the highway.</span></li>
+  <li><code>self.ffwd(self.ln2(x))</code><span>Normalize again, then the feed-forward network, then add again.</span></li>
+</ul>
+<p>The model stacks <b>13</b> of these blocks. The shape stays (B, T, 768) all the way through, so blocks can be stacked as deep as we like.</p>
+
+<h2>9. The output: logits and probabilities</h2>
+<p>After the 13 blocks and the final LayerNorm, the <b>lm_head</b> (language-model head) turns each 768-number vector into <b>8,192 scores</b>, one per token in the vocabulary. These raw scores are called <b>logits</b>. <b>Softmax</b> turns them into probabilities that add up to 100%. The highest probability is the model's best guess for the next token.</p>
+<div class="term"><b>Softmax</b>: <code>p_i = e^(z_i) / Σ e^(z_j)</code>. It makes every score positive (e^z) and divides by the total, so they sum to 1. Bigger logits get a much bigger share.</div>
+
+<h2>10. Weight tying</h2>
+<p>The token embedding table turns <b>token → 768 numbers</b> (8,192 × 768). The lm_head does the opposite, <b>768 numbers → token scores</b>, and needs a matrix of the same size. <b>Weight tying</b> (a GPT-2 idea) makes them <b>share one matrix</b>. It makes sense (a token should look similar going in and coming out) and it saves <b>6,291,456 parameters</b>.</p>
+<div class="file">model.py · GPTLanguageModel.__init__</div>
+<pre class="code">if tie:
+    self.lm_head.weight = self.token_embedding_table.weight</pre>
+
+<h2>11. Starting values (initialization)</h2>
+<pre class="code">torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+if module.bias is not None:
+    torch.nn.init.zeros_(module.bias)</pre>
+<p>Before training, every weight is a small random number (normal distribution, standard deviation 0.02) and every bias is 0. Small values keep the first forward passes stable; random values make each neuron start differently so they learn different things.</p>
+
+<h2>12. Every parameter, counted</h2>
+<div class="widget">
+  <div class="wtitle">Parameter calculator</div>
+  <div class="whint">These are my real settings. Change them to see how the model size changes. (Per block: 12·C² + 10·C.)</div>
+  <div class="controls">
+    <label>n_embd <select id="pc-c"><option>384</option><option>512</option><option>640</option><option selected>768</option><option>1024</option></select></label>
+    <label>n_layer <input type="range" id="pc-l" min="1" max="24" value="13"><b id="pc-lv"></b></label>
+    <label>vocab <select id="pc-v"><option>4096</option><option selected>8192</option><option>50257</option></select></label>
+    <label>block_size <select id="pc-t"><option>128</option><option selected>256</option><option>1024</option></select></label>
+    <label><input type="checkbox" id="pc-tie" checked> weight tying</label>
+  </div>
+  <div id="pc-table"></div>
+</div>
+
+<div class="viva">
+  <div class="q">What is a decoder-only Transformer?</div>A Transformer that only has the "decoder" half: masked self-attention so each token only sees earlier tokens, used to predict the next token. GPT models are decoder-only.
+  <div class="q">Why add position embeddings?</div>Attention itself ignores order. Adding a learned vector per position tells the model where each token is.
+  <div class="q">What are residual connections for?</div>Each layer adds to the vector instead of replacing it, so gradients flow back easily through 13 blocks and training stays stable.
+  <div class="q">What does LayerNorm do?</div>Normalizes each token vector to mean 0 / std 1, then applies a learned scale and shift. It keeps activations stable. I use pre-norm, like GPT-2.
+  <div class="q">Why is the feed-forward layer 4× wider?</div>More room to process each token (3,072 hidden units). 4× is the standard GPT choice.
+  <div class="q">What is weight tying and how many parameters does it save?</div>The input embedding and output layer share one 8,192 × 768 matrix, saving 6,291,456 parameters.
+  <div class="q">Where are most parameters?</div>In the 13 blocks: 7,085,568 each (92.1 M total), mostly the feed-forward layers (4.7 M per block) and attention (2.4 M per block).
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<style>@media (max-width:900px){.arch-grid{grid-template-columns:1fr !important}}</style>
+<script>
+// ---------- architecture diagram ----------
+const parts = [
+  ["Token IDs", "#e4eef9", "The input: 256 token IDs per sequence, 64 sequences per batch.<br><b>Shape:</b> (B, T) = (64, 256)."],
+  ["Token embedding\n8,192 × 768", "#efe7f8", "Look up each token's row of 768 learned numbers.<br><b>Shape:</b> (64, 256, 768). <b>Parameters:</b> 6,291,456 (shared with the output layer)."],
+  ["+ Position embedding\n256 × 768", "#efe7f8", "Add a learned vector for each position 0–255, so the model knows the order.<br><b>Parameters:</b> 196,608."],
+  ["Block 1", "#e8f1ec", "<b>LayerNorm → 12-head attention → add</b>, then <b>LayerNorm → feed-forward (768→3072→768, GELU) → add</b>.<br><b>Shape stays</b> (64, 256, 768). <b>Parameters:</b> 7,085,568."],
+  ["Block 2 … Block 12", "#e8f1ec", "The same structure repeated, each block with its own weights. Early blocks tend to learn simple patterns (grammar, nearby words); later blocks build more abstract ones."],
+  ["Block 13", "#e8f1ec", "The last block. 13 blocks × 7,085,568 = <b>92,112,384</b> parameters."],
+  ["Final LayerNorm", "#fbe9df", "One more normalization (<code>ln_f</code>). <b>Parameters:</b> 1,536."],
+  ["lm_head\n768 → 8,192", "#fbe9df", "Turns each vector into 8,192 scores (logits), one per possible next token. The weight is tied to the token embedding; only its 8,192 biases are extra.<br><b>Shape:</b> (64, 256, 8192)."],
+  ["Softmax → probabilities", "#fbe3e0", "Turns logits into probabilities that sum to 1. In training, cross-entropy compares them with the real next token; in generation, the next token is picked from them."],
+];
+const A = document.getElementById("arch");
+parts.slice().reverse().forEach(([label, fill], ri) => {
+  const i = parts.length - 1 - ri, y = 10 + ri * 70;
+  const g = svgEl("g", { style: "cursor:pointer", "data-i": i });
+  g.append(svgEl("rect", { x: 30, y, width: 280, height: 54, rx: 12, fill, stroke: "#c9bfa8", "stroke-width": 1.5 }));
+  label.split("\n").forEach((ln, k, arr) => {
+    const t = svgEl("text", { x: 170, y: y + 30 + (k - (arr.length - 1) / 2) * 17, "text-anchor": "middle", "font-size": 14, "font-weight": k ? 400 : 700 });
+    t.textContent = ln; g.append(t);
+  });
+  if (ri < parts.length - 1) A.append(svgEl("line", { x1: 170, y1: y + 54, x2: 170, y2: y + 70, stroke: "#9aa79e", "stroke-width": 3, class: "flowline" }));
+  g.onclick = () => showPart(i);
+  A.append(g);
+});
+function showPart(i) {
+  A.querySelectorAll("g").forEach((g) => g.querySelector("rect").setAttribute("stroke", +g.dataset.i === i ? "#d9622b" : "#c9bfa8"));
+  A.querySelectorAll("g").forEach((g) => g.querySelector("rect").setAttribute("stroke-width", +g.dataset.i === i ? 3.5 : 1.5));
+  document.getElementById("arch-info").innerHTML = `<b>${parts[i][0].replace("\n", " ")}</b><br>${parts[i][2]}`;
+}
+showPart(0);
+
+// ---------- embeddings ----------
+function seeded(seed) { let s = seed; return () => { s = (s * 16807) % 2147483647; return s / 2147483647 - 0.5; }; }
+function drawEmb() {
+  const tok = document.getElementById("emb-tok").value, pos = +document.getElementById("emb-pos").value;
+  document.getElementById("emb-posv").textContent = pos;
+  const r1 = seeded([...tok].reduce((a, c) => a + c.charCodeAt(0) * 97, 7)), te = Array.from({ length: 48 }, () => r1() * 1.6);
+  const pe = Array.from({ length: 48 }, (_, k) => 0.5 * Math.sin(pos / Math.pow(10, k / 24)));   // illustrative
+  const S = document.getElementById("emb"); S.innerHTML = "";
+  [[te, 40, "token embedding (\"" + tok + "\")", "#7a4fb5"], [pe, 120, "position embedding (position " + pos + ")", "#2f6db5"], [te.map((v, k) => v + pe[k]), 210, "sum = input to block 1", "#1f4d3a"]].forEach(([vals, cy, name, col]) => {
+    const t = svgEl("text", { x: 10, y: cy - 28, "font-size": 13, "font-weight": 700, fill: col }); t.textContent = name; S.append(t);
+    S.append(svgEl("line", { x1: 10, y1: cy, x2: 630, y2: cy, stroke: "#e4ddcd" }));
+    vals.forEach((v, k) => S.append(svgEl("rect", { x: 12 + k * 12.8, y: v >= 0 ? cy - v * 22 : cy, width: 10, height: Math.abs(v) * 22, fill: col, opacity: 0.85 })));
+  });
+}
+["emb-tok", "emb-pos"].forEach((id) => document.getElementById(id).addEventListener("input", drawEmb));
+drawEmb();
+
+// ---------- LayerNorm ----------
+function drawLN() {
+  const x = Array.from({ length: 16 }, () => Math.random() * 6 - 1.5);
+  const mean = x.reduce((a, b) => a + b, 0) / x.length;
+  const sd = Math.sqrt(x.reduce((a, b) => a + (b - mean) ** 2, 0) / x.length);
+  const y = x.map((v) => (v - mean) / (sd + 1e-5));
+  const S = document.getElementById("ln"); S.innerHTML = "";
+  [[x, 10, "before: mean " + mean.toFixed(2) + ", std " + sd.toFixed(2), "#2f6db5"], [y, 330, "after: mean 0.00, std 1.00", "#1f4d3a"]].forEach(([vals, ox, name, col]) => {
+    const t = svgEl("text", { x: ox, y: 20, "font-size": 13, "font-weight": 700, fill: col }); t.textContent = name; S.append(t);
+    S.append(svgEl("line", { x1: ox, y1: 130, x2: ox + 300, y2: 130, stroke: "#c9bfa8" }));
+    vals.forEach((v, k) => S.append(svgEl("rect", { x: ox + 4 + k * 18.5, y: v >= 0 ? 130 - v * 20 : 130, width: 14, height: Math.abs(v) * 20, fill: col, opacity: 0.85 })));
+  });
+  document.getElementById("ln-out").textContent = "LayerNorm(x) = γ · (x − mean) / std + β     (γ and β are learned: 768 + 768 numbers per LayerNorm in my model)";
+}
+document.getElementById("ln-shuffle").onclick = drawLN;
+drawLN();
+
+// ---------- parameter calculator ----------
+function calc() {
+  const C = +document.getElementById("pc-c").value, L = +document.getElementById("pc-l").value;
+  const V = +document.getElementById("pc-v").value, T = +document.getElementById("pc-t").value, tie = document.getElementById("pc-tie").checked;
+  document.getElementById("pc-lv").textContent = L;
+  const rows = [
+    ["Token embedding (V × C)", V * C],
+    ["Position embedding (T × C)", T * C],
+    [`Attention q,k,v: 3·C² (no bias) × ${L} blocks`, 3 * C * C * L],
+    [`Attention output proj: C² + C × ${L}`, (C * C + C) * L],
+    [`Feed-forward up: 4C² + 4C × ${L}`, (4 * C * C + 4 * C) * L],
+    [`Feed-forward down: 4C² + C × ${L}`, (4 * C * C + C) * L],
+    [`LayerNorms ln1 + ln2: 4·C × ${L}`, 4 * C * L],
+    ["Final LayerNorm: 2·C", 2 * C],
+    [tie ? "lm_head: weight shared, only V biases" : "lm_head: C × V weights + V biases", tie ? V : C * V + V],
+  ];
+  const total = rows.reduce((a, r) => a + r[1], 0);
+  document.getElementById("pc-table").innerHTML = `<table><tr><th>Part</th><th class="num">Parameters</th></tr>` +
+    rows.map(([n, v]) => `<tr><td>${n}</td><td class="num">${fmt(v)}</td></tr>`).join("") +
+    `<tr><td><b>Total</b></td><td class="num"><b>${fmt(total)}</b> (${(total / 1e6).toFixed(1)} M)</td></tr></table>` +
+    (C === 768 && L === 13 && V === 8192 && T === 256 && tie ? `<div class="mine">This is exactly my model: <b>98,610,176</b> parameters, the same number PyTorch prints when training starts.</div>` : "");
+}
+["pc-c", "pc-l", "pc-v", "pc-t", "pc-tie"].forEach((id) => document.getElementById(id).addEventListener("input", calc));
+calc();
+</script>
+</body></html>

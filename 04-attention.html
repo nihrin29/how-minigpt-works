@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention, step by step · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 4</div>
+<h1>Attention, step by step</h1>
+<p class="lead">Attention is how each token gathers information from the tokens before it. In "My cat ate garlic and <b>it</b> got sick", the word "it" needs to find out that "it" means the cat. Every one of my 13 blocks has 12 attention heads doing this in parallel.</p>
+
+<h2>1. The idea: Query, Key, Value</h2>
+<p>From its own vector, every token makes three new vectors (each 64 numbers in my model):</p>
+<table>
+  <tr><th>Vector</th><th>The token is saying…</th><th>Made by</th></tr>
+  <tr><td><b>Query (q)</b></td><td>"What am I looking for?"</td><td><code>query = nn.Linear(768, 64)</code></td></tr>
+  <tr><td><b>Key (k)</b></td><td>"What do I contain?"</td><td><code>key = nn.Linear(768, 64)</code></td></tr>
+  <tr><td><b>Value (v)</b></td><td>"If you pick me, here is what I'll give you."</td><td><code>value = nn.Linear(768, 64)</code></td></tr>
+</table>
+<p>A token compares its <b>query</b> with every earlier token's <b>key</b> (a dot product = how well they match). High match → pay a lot of attention to that token. Then it collects a mix of those tokens' <b>values</b>, weighted by the attention.</p>
+<div class="analogy">A library search. Your <b>query</b> is what you type in the search box. Every book has a <b>key</b> (its title and tags). The match score says how relevant each book is. Then you read the books' <b>values</b> (their content), spending more time on the most relevant ones.</div>
+
+<h2>2. See it: who does each word look at?</h2>
+<div class="widget">
+  <div class="wtitle">Attention from one word</div>
+  <div class="whint">Click a word. The lines show how much it attends to each earlier word (illustrative pattern of one head). It can never look at later words.</div>
+  <div id="sent" style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 4px"></div>
+  <svg id="attn-lines" viewBox="0 0 900 170" width="100%"></svg>
+  <div class="out" id="attn-out">Click "it".</div>
+</div>
+
+<h2>3. The maths, in 5 steps</h2>
+<p style="text-align:center;font:18px var(--mono)">Attention(Q, K, V) = softmax( mask( Q·Kᵀ / √d ) ) · V</p>
+<ol>
+  <li><b>Scores</b>: for every pair of tokens, query · key = how well they match → a T × T table (256 × 256 in my model).</li>
+  <li><b>Scale</b>: divide by √d (d = head size = 64, so √64 = 8). Without this, dot products of 64 numbers get large, softmax becomes extremely peaky, and the gradients become tiny.</li>
+  <li><b>Causal mask</b>: set every score where a token would look at a <b>future</b> token to −∞.</li>
+  <li><b>Softmax</b> each row: scores → attention weights that sum to 1. (e^−∞ = 0, so future tokens get exactly 0.)</li>
+  <li><b>Weighted sum</b>: each token's output = Σ (attention weight × value).</li>
+</ol>
+<div class="widget">
+  <div class="wtitle">Do the calculation step by step</div>
+  <div class="whint">4 tokens, head size 2 (my model uses 256 tokens and head size 64, but the steps are identical). Press Next.</div>
+  <div class="controls"><button class="btn" id="m-next">Next step</button><button class="btn ghost" id="m-reset">Start over</button><span id="m-step" class="pill o"></span></div>
+  <div id="m-view" style="overflow-x:auto"></div>
+  <div class="out" id="m-explain"></div>
+</div>
+
+<h2>4. The causal mask: no peeking</h2>
+<p>My GPT is trained to predict the <b>next</b> token. If position 5 could see position 6, it could just copy the answer. The mask is a lower-triangle of 1s (<code>torch.tril</code>): row i may only look at columns 0…i. It also lets the model train on <b>all 256 positions at once</b>: every position learns to predict its own next token in the same forward pass.</p>
+<div class="widget">
+  <div class="wtitle">The triangle</div>
+  <div class="whint">Hover over a cell: row = the token looking, column = the token being looked at.</div>
+  <svg id="mask" viewBox="0 0 330 330" width="100%" style="max-width:330px"></svg>
+  <div class="out" id="mask-out">Hover a cell.</div>
+</div>
+
+<h2>5. Multi-head attention: 12 views at once</h2>
+<p>One head can only focus on one kind of relationship at a time. So each block runs <b>12 heads in parallel</b>, each with its own q, k, v weights and 64-number vectors. One head might track "which noun does this pronoun mean", another "the previous word", another "the subject of the sentence". The 12 outputs (12 × 64 = 768 numbers) are joined together and passed through one more linear layer, <code>proj</code> (768 × 768), back onto the residual stream.</p>
+<div class="widget">
+  <div class="wtitle">Different heads, different patterns</div>
+  <div class="whint">Pick a head (illustrative patterns). Darker = more attention. Row = token looking, column = token looked at.</div>
+  <div class="controls" id="heads"></div>
+  <svg id="heatmap" viewBox="0 0 520 470" width="100%" style="max-width:520px"></svg>
+</div>
+
+<h2>6. The code: one head, by hand</h2>
+<div class="file">model.py · Head.forward (the video's version, easiest to read)</div>
+<pre class="code">def forward(self, x):
+    B, T, C = x.shape
+    k = self.key(x)    # (B, T, head_size)
+    q = self.query(x)  # (B, T, head_size)
+    wei = q @ k.transpose(-2, -1) * k.shape[-1] ** -0.5          # (B, T, T)
+    wei = wei.masked_fill(self.tril[:T, :T] == 0, float("-inf"))  # hide the future
+    wei = F.softmax(wei, dim=-1)                                  # rows sum to 1
+    wei = self.dropout(wei)
+    v = self.value(x)  # (B, T, head_size)
+    return wei @ v     # weighted sum of values: (B, T, head_size)</pre>
+<ul class="explain">
+  <li><code>k = self.key(x)</code><span>Each token's key: what it contains.</span></li>
+  <li><code>q = self.query(x)</code><span>Each token's query: what it's looking for.</span></li>
+  <li><code>q @ k.transpose(-2,-1)</code><span>All query·key dot products at once: the T × T score table.</span></li>
+  <li><code>* k.shape[-1] ** -0.5</code><span>Multiply by 1/√head_size (1/8): the scaling step.</span></li>
+  <li><code>masked_fill(tril == 0, -inf)</code><span>The causal mask: future positions become −∞.</span></li>
+  <li><code>F.softmax(wei, dim=-1)</code><span>Each row becomes attention weights that sum to 1.</span></li>
+  <li><code>self.dropout(wei)</code><span>Randomly drop some attention links during training (regularisation).</span></li>
+  <li><code>wei @ v</code><span>Weighted sum of the values: the head's output for each token.</span></li>
+</ul>
+
+<h2>7. The fast version my model actually uses</h2>
+<div class="file">model.py · FastMultiHeadAttention.forward</div>
+<pre class="code">q, k, v = self.qkv(x).split(C, dim=2)
+q, k, v = [t.view(B, T, self.n_head, C // self.n_head).transpose(1, 2) for t in (q, k, v)]
+y = F.scaled_dot_product_attention(q, k, v, is_causal=True,
+        dropout_p=self.attn_dropout if self.training else 0.0)
+y = y.transpose(1, 2).contiguous().view(B, T, C)  # join the heads back together
+return self.dropout(self.proj(y))</pre>
+<ul class="explain">
+  <li><code>self.qkv(x)</code><span>ONE linear layer (768 → 2,304) makes q, k and v for all 12 heads at once: 1,769,472 parameters, no bias.</span></li>
+  <li><code>.split(C, dim=2)</code><span>Cut the 2,304 numbers into q, k, v (768 each).</span></li>
+  <li><code>.view(B,T,12,64).transpose(1,2)</code><span>Reshape so the 12 heads become their own dimension: (B, 12, T, 64).</span></li>
+  <li><code>scaled_dot_product_attention</code><span>PyTorch's optimised function doing the same steps: scores, ÷√64, causal mask, softmax, × v. About 2× faster than the loop over heads.</span></li>
+  <li><code>.transpose(1,2)…view(B,T,C)</code><span>Join the 12 heads' outputs back into 768 numbers per token.</span></li>
+  <li><code>self.proj(y)</code><span>The output projection (768 × 768 + 768 biases), mixing the heads' results onto the residual stream.</span></li>
+</ul>
+<div class="mine">Both versions compute exactly the same maths. I wrote the slow one first (following Karpathy's video) to understand it, then used the fast one for the long Kaggle training runs.</div>
+
+<h2>8. Why the context window is limited to 256</h2>
+<p>Attention compares every token with every other token: a T × T table per head. Doubling T makes this table 4× bigger (memory and time grow with T²). With 13 blocks × 12 heads, a window of 256 kept training fast enough on a free T4 GPU. That's also why the RAG prompt must fit 3 sentences + the question inside 256 tokens.</p>
+
+<div class="viva">
+  <div class="q">What are Query, Key and Value?</div>Three vectors made from each token by learned linear layers. Query·Key gives how much a token should attend to another; the output is the attention-weighted sum of the Values.
+  <div class="q">Why divide by √d?</div>Dot products of d numbers grow with d. Dividing by √d (√64 = 8) keeps scores in a range where softmax isn't too peaky, so gradients stay useful.
+  <div class="q">What is the causal mask?</div>A lower-triangular mask that sets scores for future tokens to −∞, so a token can only use earlier tokens. Needed because the model predicts the next token.
+  <div class="q">Why multiple heads?</div>Each head can learn a different relationship. 12 heads × 64 dimensions = 768, then joined and projected.
+  <div class="q">Self-attention or cross-attention?</div>Self-attention only: the queries, keys and values all come from the same sequence. A decoder-only GPT has no cross-attention.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- attention from one word ----------
+const words = ["My", "cat", "ate", "garlic", "and", "it", "got", "sick"];
+const pattern = {   // illustrative attention weights (to earlier words, sum to 1)
+  0: [1], 1: [0.35, 0.65], 2: [0.1, 0.6, 0.3], 3: [0.05, 0.2, 0.55, 0.2], 4: [0.05, 0.15, 0.2, 0.4, 0.2],
+  5: [0.03, 0.72, 0.05, 0.1, 0.02, 0.08], 6: [0.02, 0.2, 0.05, 0.08, 0.05, 0.5, 0.1], 7: [0.02, 0.25, 0.05, 0.25, 0.03, 0.2, 0.15, 0.05],
+};
+const notes = { 5: "\"it\" attends most to \"cat\" (72%): this head has learned to link pronouns to the noun they refer to.", 7: "\"sick\" looks at \"cat\" and \"garlic\": who got sick and why.", 3: "\"garlic\" looks at \"ate\": what was eaten." };
+const sent = document.getElementById("sent"), L = document.getElementById("attn-lines");
+const xs = words.map((_, i) => 60 + i * 110);
+words.forEach((w, i) => {
+  const b = document.createElement("button");
+  b.className = "btn ghost"; b.textContent = w; b.onclick = () => showAttn(i);
+  sent.append(b);
+});
+function showAttn(i) {
+  L.innerHTML = "";
+  words.forEach((w, j) => {
+    const t = svgEl("text", { x: xs[j], y: 160, "text-anchor": "middle", "font-size": 16, "font-weight": j === i ? 700 : 400, fill: j > i ? "#c9bfa8" : "#1f2a24" });
+    t.textContent = w; L.append(t);
+  });
+  pattern[i].forEach((p, j) => {
+    const mid = (xs[i] + xs[j]) / 2, h = 140 - Math.abs(i - j) * 16;
+    L.append(svgEl("path", { d: `M${xs[i]},140 Q${mid},${Math.max(10, h - 60)} ${xs[j]},140`, fill: "none", stroke: "#d9622b", "stroke-width": 1 + p * 14, opacity: 0.25 + p * 0.75 }));
+    const pt = svgEl("text", { x: xs[j], y: 125, "text-anchor": "middle", "font-size": 12, fill: "#d9622b", "font-weight": 700 }); pt.textContent = Math.round(p * 100) + "%"; L.append(pt);
+  });
+  [...sent.children].forEach((b, j) => { b.style.background = j === i ? "#1f4d3a" : ""; b.style.color = j === i ? "#fff" : ""; });
+  document.getElementById("attn-out").textContent = `"${words[i]}" can look at: ${words.slice(0, i + 1).join(", ")}${i < words.length - 1 ? `   (not ${words.slice(i + 1).join(", ")}: they are in the future, masked)` : ""}\n` + (notes[i] || "");
+}
+showAttn(5);
+
+// ---------- step-by-step maths ----------
+const toks = ["my", "cat", "ate", "fish"];
+const Q = [[1.0, 0.2], [0.4, 1.2], [0.9, -0.3], [0.2, 1.0]];
+const K = [[0.8, 0.1], [0.3, 1.1], [1.0, -0.4], [0.1, 0.9]];
+const V = [[1, 0], [0, 1], [0.5, 0.5], [0.2, 0.8]];
+const d = 2, T = 4;
+const raw = Q.map((q) => K.map((k) => q[0] * k[0] + q[1] * k[1]));
+const scaled = raw.map((r) => r.map((s) => s / Math.sqrt(d)));
+const masked = scaled.map((r, i) => r.map((s, j) => (j <= i ? s : -Infinity)));
+const weights = masked.map((r) => softmax(r));
+const outv = weights.map((w) => [0, 1].map((c) => w.reduce((s, wij, j) => s + wij * V[j][c], 0)));
+const mat = (m, rows, cols, title, hl) => `<div style="display:inline-block;margin:6px 14px 6px 0;vertical-align:top"><div style="font:700 13px var(--sans);color:#1f4d3a;margin-bottom:4px">${title}</div><table style="width:auto;font:13px var(--mono)"><tr><th></th>${cols.map((c) => `<th style="padding:4px 8px">${c}</th>`).join("")}</tr>${m.map((r, i) => `<tr><td style="font-weight:700">${rows[i]}</td>${r.map((v, j) => `<td style="padding:4px 8px;text-align:right;${hl && hl(i, j, v) ? "background:#fbe9df" : ""}">${v === -Infinity ? "−∞" : v.toFixed(2)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+const stepsM = [
+  () => [mat(Q, toks, ["q₁", "q₂"], "Queries Q") + mat(K, toks, ["k₁", "k₂"], "Keys K") + mat(V, toks, ["v₁", "v₂"], "Values V"),
+    "Step 0. Each token has a query, a key and a value (made by the 3 linear layers from its embedding). Here each has 2 numbers; in my model, 64."],
+  () => [mat(raw, toks, toks, "Scores Q·Kᵀ"), "Step 1. Every query · every key. Row = the token looking, column = the token looked at. E.g. cat·cat = 0.4×0.3 + 1.2×1.1 = " + raw[1][1].toFixed(2) + ". Big = good match."],
+  () => [mat(scaled, toks, toks, "Scaled ÷ √2"), "Step 2. Divide by √d = √2 ≈ 1.41 (in my model √64 = 8), so the numbers don't get too large for softmax."],
+  () => [mat(masked, toks, toks, "Causal mask", (i, j) => j > i), "Step 3. Cells above the diagonal (the future) become −∞. \"my\" can only see itself; \"fish\" can see all four."],
+  () => [mat(weights, toks, toks, "Softmax per row", (i, j, v) => v > 0.4), "Step 4. Softmax each row: e^(score) / sum. Every row now sums to 1 (100%), and the −∞ cells became exactly 0."],
+  () => [mat(weights, toks, toks, "Attention weights") + mat(outv, toks, ["out₁", "out₂"], "Output = weights · V"), "Step 5. Each token's output is the attention-weighted mix of the values. E.g. \"fish\" = " + weights[3].map((w, j) => w.toFixed(2) + "×" + toks[j]).join(" + ") + ". This output goes to the next layer."],
+];
+let si = 0;
+const showM = () => { const [h, e] = stepsM[si](); document.getElementById("m-view").innerHTML = h; document.getElementById("m-explain").textContent = e; document.getElementById("m-step").textContent = `step ${si} of ${stepsM.length - 1}`; document.getElementById("m-next").disabled = si === stepsM.length - 1; };
+document.getElementById("m-next").onclick = () => { si = Math.min(si + 1, stepsM.length - 1); showM(); };
+document.getElementById("m-reset").onclick = () => { si = 0; showM(); };
+showM();
+
+// ---------- mask triangle ----------
+(function () {
+  const S = document.getElementById("mask"), n = 8, s = 36;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const r = svgEl("rect", { x: 30 + j * s, y: 30 + i * s, width: s - 3, height: s - 3, rx: 4, fill: j <= i ? "#2d6a4f" : "#f0e9da" });
+    r.addEventListener("mouseenter", () => (document.getElementById("mask-out").textContent = j <= i ? `token ${i} CAN look at token ${j} (allowed: 1 in the triangle)` : `token ${i} can NOT look at token ${j}: it's in the future (score set to −∞)`));
+    S.append(r);
+  }
+  const t = svgEl("text", { x: 30, y: 20, "font-size": 12, fill: "#4d5a52" }); t.textContent = "columns: looked at →   rows: looking ↓"; S.append(t);
+})();
+
+// ---------- head heatmaps ----------
+const hw = ["My", "cat", "ate", "garlic", "and", "it", "got", "sick"];
+const headDefs = {
+  "Head A: previous word": (i, j) => (j === i - 1 ? 0.8 : j === i ? 0.2 : 0.0) + (i === 0 && j === 0 ? 1 : 0),
+  "Head B: pronoun → noun": (i, j) => (i === 5 && j === 1 ? 0.75 : i === 7 && j === 1 ? 0.5 : j === i ? 0.4 : 0.6 / (i + 1)),
+  "Head C: first word / summary": (i, j) => (j === 0 ? 0.6 : 0.4 / (i + 1)),
+  "Head D: spread out": () => 1,
+};
+const heads = document.getElementById("heads");
+Object.keys(headDefs).forEach((name, k) => {
+  const b = document.createElement("button"); b.className = "btn" + (k ? " ghost" : ""); b.textContent = name;
+  b.onclick = () => { [...heads.children].forEach((x) => x.className = "btn ghost"); b.className = "btn"; drawHeat(name); };
+  heads.append(b);
+});
+function drawHeat(name) {
+  const S = document.getElementById("heatmap"); S.innerHTML = "";
+  const f = headDefs[name], c = 48;
+  hw.forEach((w, i) => {
+    const row = hw.map((_, j) => (j <= i ? Math.max(f(i, j), 0.001) : 0));
+    const sum = row.reduce((a, b) => a + b, 0);
+    row.forEach((v, j) => {
+      const p = v / sum;
+      S.append(svgEl("rect", { x: 90 + j * c, y: 40 + i * c, width: c - 3, height: c - 3, rx: 5, fill: j > i ? "#f0e9da" : `rgba(31,77,58,${0.08 + p * 0.92})` }));
+    });
+    const t = svgEl("text", { x: 82, y: 40 + i * c + 29, "text-anchor": "end", "font-size": 13 }); t.textContent = w; S.append(t);
+    const t2 = svgEl("text", { x: 90 + i * c + 22, y: 30, "text-anchor": "middle", "font-size": 12 }); t2.textContent = w; S.append(t2);
+  });
+}
+drawHeat(Object.keys(headDefs)[0]);
+</script>
+</body></html>

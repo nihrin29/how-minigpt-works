@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniGPT Explained: the big picture</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Start here</div>
+<h1>MiniGPT → Boop</h1>
+<p class="lead">I built my own GPT language model from scratch in PyTorch, trained it on 2.25 billion tokens, and turned it into <b>Boop</b>, a pet-care assistant for Bangladesh that answers from checked sources. This site explains every part of it: the neural network, the training, RAG, reinforcement learning, the app's code and how it is deployed.</p>
+
+<div class="stats">
+  <div class="stat"><div class="v">98.6 M</div><div class="l">parameters in my GPT (98,610,176)</div></div>
+  <div class="stat"><div class="v">2.25 B</div><div class="l">tokens of pretraining text</div></div>
+  <div class="stat"><div class="v">122,000</div><div class="l">training steps (4 Kaggle runs)</div></div>
+  <div class="stat"><div class="v">9.14 → 2.87</div><div class="l">validation loss, start → end</div></div>
+  <div class="stat"><div class="v">8,192</div><div class="l">tokens in my own BPE vocabulary</div></div>
+  <div class="stat"><div class="v">~67,000</div><div class="l">checked sentences Boop can search</div></div>
+</div>
+
+<h2>The journey, in 8 steps</h2>
+<p>Every step below builds on the one before it. Click a step to read what it did and why it was needed.</p>
+<div class="widget">
+  <div class="wtitle">From empty code to a deployed assistant</div>
+  <div class="whint">Click any step.</div>
+  <svg id="journey" viewBox="0 0 920 150" width="100%" style="max-width:920px"></svg>
+  <div id="journey-text" class="box" style="margin:10px 0 0"></div>
+</div>
+
+<h2>What happens when you ask Boop a question</h2>
+<p>This is the whole system working together. Press <b>Ask</b> and watch the question travel through each part. Every box is explained on its own page.</p>
+<div class="widget">
+  <div class="wtitle">Live journey of one question</div>
+  <div class="controls">
+    <select id="demo-q">
+      <option>Can my cat eat garlic?</option>
+      <option>My dog's belly is swollen and he keeps trying to vomit</option>
+      <option>Is it serious?  (follow-up after "My dog has worms in his poop")</option>
+    </select>
+    <button class="btn" id="ask">Ask</button>
+  </div>
+  <svg id="pipe" viewBox="0 0 920 360" width="100%" style="max-width:920px"></svg>
+  <div id="pipe-text" class="out">Press Ask.</div>
+</div>
+
+<div class="analogy">Think of Boop as a <b>student in a library</b>. Training taught the student <i>how to read and quote</i> (that's my GPT). The <b>library</b> holds the facts (the checked sentences). The <b>librarian</b> finds the right pages (the search). And the <b>app</b> is the classroom where people ask questions and see the answer with its source.</div>
+
+<h2>All the parts</h2>
+<div class="cards" id="cards"></div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---- the journey ----
+const steps = [
+  ["Tokenizer", "I trained my own BPE (Byte Pair Encoding) tokenizer with 8,192 tokens. It cuts text into word-pieces and turns them into numbers, because a neural network only works with numbers.", "02-tokens.html"],
+  ["Base GPT", "A decoder-only Transformer with 98.6 M parameters (768 wide, 12 heads, 13 layers, 256-token context), pretrained on 2.25 B tokens (85% FineWeb-Edu, 15% Wikipedia) to predict the next token. Validation loss went from 9.14 to 2.87.", "05-training.html"],
+  ["Pet fine-tune", "The base model was trained further on 20,941 pet Q&A pairs, so it learned to answer like a pet-care assistant. Validation loss 2.96 → 2.40. But it made facts up (e.g. 'Yes, dogs can eat chocolate!').", "07-finetuning.html"],
+  ["RAG v1 → v4", "To stop made-up facts, the model learned to READ 3 sentences found by a search and COPY the one that answers, or say 'not found'. Version 4 answered 44/44 of my test questions correctly.", "08-rag.html"],
+  ["GRPO", "Reinforcement learning (the method DeepSeek-R1 uses): the model writes 8 answers per question, the correct ones get reward 1, and better-than-average answers become more likely. Choice accuracy 80% → 84%.", "10-grpo.html"],
+  ["Embeddings", "A copy of my GPT was trained with contrastive learning to turn sentences into 'meaning numbers', so search works even when owners use different words. Right answer ranked first: 20.8% → 72.2%.", "09-embeddings.html"],
+  ["Boop app", "A Flask web app: chat with sources, a safety list, emergency banner, pets and health records, find-a-vet map, and a Developer page that shows the model's inner steps.", "12-app.html"],
+  ["Deployment", "The code is on GitHub, the model files (too big for GitHub) on Hugging Face, and the app runs on GitHub Codespaces, the only free host with enough memory that needed no card.", "14-deployment.html"],
+];
+const J = document.getElementById("journey");
+steps.forEach((s, i) => {
+  const x = 20 + i * 113;
+  if (i) J.append(svgEl("line", { x1: x - 30, y1: 60, x2: x + 8, y2: 60, stroke: "#c9bfa8", "stroke-width": 3, class: "flowline" }));
+  const g = svgEl("g", { style: "cursor:pointer" });
+  g.append(svgEl("circle", { cx: x + 30, cy: 60, r: 30, fill: i === 0 ? "#1f4d3a" : "#fff", stroke: "#1f4d3a", "stroke-width": 2.5 }));
+  const n = svgEl("text", { x: x + 30, y: 67, "text-anchor": "middle", "font-size": 20, "font-weight": 700, fill: i === 0 ? "#fff" : "#1f4d3a" });
+  n.textContent = i + 1; g.append(n);
+  const t = svgEl("text", { x: x + 30, y: 115, "text-anchor": "middle", "font-size": 13.5, "font-weight": 600, fill: "#1f2a24" });
+  t.textContent = s[0]; g.append(t);
+  g.onclick = () => pick(i);
+  J.append(g);
+});
+function pick(i) {
+  J.querySelectorAll("circle").forEach((c, j) => { c.setAttribute("fill", j === i ? "#1f4d3a" : "#fff"); });
+  J.querySelectorAll("g text:first-of-type").forEach((t, j) => t.setAttribute("fill", j === i ? "#fff" : "#1f4d3a"));
+  document.getElementById("journey-text").innerHTML = `<b>${i + 1}. ${steps[i][0]}.</b> ${steps[i][1]} <a href="${steps[i][2]}">Read more →</a>`;
+}
+pick(0);
+
+// ---- the live pipeline ----
+const P = document.getElementById("pipe");
+const boxes = [
+  ["Your question", 20, 30, "#e4eef9"],
+  ["Follow-up memory", 200, 30, "#efe7f8"],
+  ["Safety list", 380, 30, "#fbe3e0"],
+  ["Search: words + meaning", 560, 30, "#e8f1ec"],
+  ["Top 3 sentences", 740, 30, "#e8f1ec"],
+  ["Prompt (256 tokens max)", 740, 160, "#fbe9df"],
+  ["My GPT reads & picks", 560, 160, "#fbe9df"],
+  ["Safety net / rule", 380, 160, "#fbe3e0"],
+  ["Explanation + advice", 200, 160, "#efe7f8"],
+  ["Answer + sources", 20, 160, "#e4eef9"],
+];
+boxes.forEach(([label, x, y, fill], i) => {
+  const g = svgEl("g", { id: "pb" + i });
+  g.append(svgEl("rect", { x, y, width: 160, height: 70, rx: 12, fill, stroke: "#c9bfa8", "stroke-width": 1.5 }));
+  const words = label.split(" ");
+  const half = Math.ceil(words.length / 2);
+  [words.slice(0, half).join(" "), words.slice(half).join(" ")].forEach((line, k) => {
+    const t = svgEl("text", { x: x + 80, y: y + 31 + k * 19, "text-anchor": "middle", "font-size": 14, "font-weight": 600, fill: "#1f2a24" });
+    t.textContent = line; g.append(t);
+  });
+  P.append(g);
+});
+[[180, 65, 200, 65], [360, 65, 380, 65], [540, 65, 560, 65], [720, 65, 740, 65], [820, 100, 820, 160], [740, 195, 720, 195], [560, 195, 540, 195], [380, 195, 360, 195], [200, 195, 180, 195]]
+  .forEach(([x1, y1, x2, y2]) => P.append(svgEl("line", { x1, y1, x2, y2, stroke: "#9aa79e", "stroke-width": 2.5, "marker-end": "url(#arr)" })));
+const defs = svgEl("defs");
+const mk = svgEl("marker", { id: "arr", markerWidth: 8, markerHeight: 8, refX: 6, refY: 4, orient: "auto" });
+mk.append(svgEl("path", { d: "M0,0 L8,4 L0,8 z", fill: "#9aa79e" }));
+defs.append(mk); P.prepend(defs);
+const dot = svgEl("circle", { r: 9, fill: "#d9622b", cx: -20, cy: -20 });
+P.append(dot);
+const story = {
+  "Can my cat eat garlic?": [
+    "You ask: \"Can my cat eat garlic?\"",
+    "Follow-up memory: this question has its own topic words (cat, eat, garlic), so it is NOT joined with your last question.",
+    "Safety list: 'garlic' is on the checked list → a red badge 'Toxic for cats' is shown, independent of the AI.",
+    "Search: every one of ~67,000 sentences gets a WORD score (TF-IDF) + a MEANING score (my embedding model). Fact-sheet lines get a ×1.8 trust bonus.",
+    "Top 3: [1] \"Onions, garlic, leeks and chives damage red blood cells in dogs and cats…\" (fact sheet) and two others.",
+    "Prompt: \"Context: [1] … [2] … [3] …  Question: Can my cat eat garlic?  Answer:\" (about 110 of my model's 256 tokens).",
+    "My GPT (RAG v4) reads the prompt and copies sentence [1], one token at a time, greedy (temperature 0).",
+    "Safety checks: the answer really is copied from a source, so no safety net is needed.",
+    "Fuller answer: [1] explains the danger but gives no advice, so Boop adds the advice line from another trusted source: \"If your pet ate onion or garlic, call a vet… because the damage can show a few days later.\"",
+    "Shown to you: the answer, citations [1] [2], the sources panel and the safety badge.",
+  ],
+};
+story["My dog's belly is swollen and he keeps trying to vomit"] = story["Can my cat eat garlic?"].map((s, i) => [
+  "You ask about a swollen belly and trying to vomit.",
+  "Follow-up memory: a full question with its own topic, so it is used as it is.",
+  "Safety list: no food or plant from the list. But the emergency words make the app show a red 'call a vet now' banner.",
+  "Search: words (swollen, belly, vomit) + meaning. The bloat fact-sheet line scores highest.",
+  "Top 3: [1] \"A dog with a swollen, hard belly that tries to vomit but brings nothing up may have bloat… life-threatening emergency. Go to a vet immediately.\"",
+  "Prompt: the 3 sentences + the question, inside the 256-token window.",
+  "My GPT copies sentence [1].",
+  "Safety checks pass: copied from a source.",
+  "Fuller answer: [1] already explains AND says what to do, so nothing is added.",
+  "Shown: the answer, the source and the emergency banner with 'Find a vet'.",
+][i]);
+story["Is it serious?  (follow-up after \"My dog has worms in his poop\")"] = story["Can my cat eat garlic?"].map((s, i) => [
+  "You ask: \"Is it serious?\" right after \"My dog has worms in his poop\".",
+  "Follow-up memory: only 1 topic word of its own (serious) + a pointer word (it), so it is joined: \"My dog has worms in his poop? Is it serious?\"",
+  "Safety list: nothing from the list.",
+  "Search on the joined question: worms, poop, dog + meaning.",
+  "Top 3: [1] \"If you see worms in your dog or cat's poop or vomit, the pet needs deworming medicine from a vet…\"",
+  "Prompt: 3 sentences + the joined question.",
+  "My GPT copies sentence [1].",
+  "Safety checks pass.",
+  "Fuller answer: it already gives advice; an extra sentence must share 2+ topic words, so nothing unrelated is added.",
+  "Shown: the answer with its source. The thinking steps show 'Understood as a follow-up'.",
+][i]);
+const centers = boxes.map(([, x, y]) => [x + 80, y + 35]);
+let timer = null;
+document.getElementById("ask").onclick = () => {
+  clearInterval(timer);
+  const lines = story[document.getElementById("demo-q").value];
+  let i = 0;
+  const out = document.getElementById("pipe-text");
+  out.textContent = "";
+  const step = () => {
+    boxes.forEach((_, j) => document.querySelector(`#pb${j} rect`).setAttribute("stroke", j === i ? "#d9622b" : "#c9bfa8"));
+    boxes.forEach((_, j) => document.querySelector(`#pb${j} rect`).setAttribute("stroke-width", j === i ? 3.5 : 1.5));
+    dot.setAttribute("cx", centers[i][0]); dot.setAttribute("cy", centers[i][1] - 30);
+    out.textContent += (i ? "\n" : "") + `${i + 1}. ${lines[i]}`;
+    i += 1;
+    if (i >= boxes.length) clearInterval(timer);
+  };
+  step();
+  timer = setInterval(step, 1700);
+};
+
+// ---- cards ----
+PAGES.filter((p) => p.file && p.file !== "index.html").forEach((p) => {
+  const blurbs = {
+    "01-neural-networks.html": "Neurons, weights, biases, activations (ReLU, GELU), loss, gradient descent, backpropagation.",
+    "02-tokens.html": "Why text becomes numbers, BPE merges, my 8,192-token vocabulary, encode/decode.",
+    "03-transformer.html": "Embeddings, the residual stream, LayerNorm, MLP, 13 blocks, weight tying, every parameter counted.",
+    "04-attention.html": "Query, Key, Value, the causal mask, softmax, 12 heads, the real code line by line.",
+    "05-training.html": "Data, batches, cross-entropy, AdamW, warm-up + cosine, gradient clipping, mixed precision, Kaggle.",
+    "06-generation.html": "Logits → softmax → next token, temperature, greedy vs sampling, the 256-token window.",
+    "07-finetuning.html": "Pet Q&A fine-tune, why it made facts up, SFT with loss masking (-100).",
+    "08-rag.html": "The library, TF-IDF, hybrid search, RAFT training, safety net, fuller answers, follow-ups.",
+    "09-embeddings.html": "Contrastive learning, mean pooling, cosine similarity, the meaning map.",
+    "10-grpo.html": "Reinforcement learning with groups of answers, rewards, advantages, KL penalty.",
+    "11-results.html": "Every test: v3 vs v4, real owner questions, GRPO, embeddings.",
+    "12-app.html": "Flask routes, the answer pipeline, each file and function, security.",
+    "13-database.html": "SQLite: 7 tables, how they link, where the file lives.",
+    "14-deployment.html": "GitHub, Hugging Face, Codespaces, Docker, and why this setup.",
+    "glossary.html": "Every important term in one line.",
+  };
+  document.getElementById("cards").insertAdjacentHTML("beforeend",
+    `<a class="card" href="${p.file}"><div class="cnum">${p.num}</div><div class="ctitle">${p.title}</div><div class="ctext">${blurbs[p.file] || ""}</div></a>`);
+});
+</script>
+</body></html>

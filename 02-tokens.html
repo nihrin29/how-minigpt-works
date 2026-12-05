@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokens and my BPE tokenizer · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 2</div>
+<h1>Tokens and my BPE tokenizer</h1>
+<p class="lead">A neural network can only do maths on numbers. So before my GPT can read a single word, text must be cut into pieces called <b>tokens</b>, and every token gets an ID number. The tool that does this is the <b>tokenizer</b>, and I trained my own.</p>
+
+<h2>1. Why tokens?</h2>
+<p>There are three ways to cut text into pieces:</p>
+<table>
+  <tr><th>Way</th><th>"The dog was happy" becomes</th><th>Problem</th></tr>
+  <tr><td><b>Characters</b></td><td>T, h, e, ␣, d, o, g, … (17 tokens)</td><td>Texts become very long, so the model sees much less text in its window.</td></tr>
+  <tr><td><b>Whole words</b></td><td>The, dog, was, happy (4 tokens)</td><td>Millions of possible words, and any new word is "unknown".</td></tr>
+  <tr><td><b>Word-pieces (BPE)</b> ✓</td><td>The, ␣dog, ␣was, ␣happy (4 tokens)</td><td>The best of both: common words are one token, rare words are split into known pieces.</td></tr>
+</table>
+<div class="mine">I used all three stages while learning: <b>characters</b> for the Shakespeare test (like Karpathy's video), <b>BPE with 4,096 tokens</b> for TinyStories, and <b>BPE with 8,192 tokens</b> for my final general model, which is the one Boop uses.</div>
+
+<h2>2. How BPE (Byte Pair Encoding) learns its word-pieces</h2>
+<p>BPE starts with the smallest pieces (single bytes/characters), then repeatedly finds the <b>pair of neighbouring pieces that appears most often</b> in the training text and <b>merges</b> them into one new piece. "t"+"h" → "th", then "th"+"e" → "the", and so on, until the vocabulary has the size I asked for (8,192). Common words end up as a single token, and rare words stay split into pieces.</p>
+<div class="widget">
+  <div class="wtitle">Run BPE yourself</div>
+  <div class="whint">A tiny training text. Press "Merge most frequent pair" and watch BPE learn. The most frequent pair is highlighted before each merge.</div>
+  <div class="controls">
+    <input type="text" id="corpus" style="flex:1;min-width:260px" value="the cat sat on the mat the cat ate the rat">
+    <button class="btn" id="merge">Merge most frequent pair</button>
+    <button class="btn ghost" id="bpe-reset">Reset</button>
+  </div>
+  <div id="bpe-words" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div>
+  <div class="out" id="bpe-log">Vocabulary starts as single characters.</div>
+  <h3 style="margin-top:18px">Now encode a new sentence with the learned merges</h3>
+  <div class="controls"><input type="text" id="try" style="flex:1;min-width:260px" value="the rat sat on the cat"><button class="btn ghost" id="encode">Encode</button></div>
+  <div id="encoded" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+</div>
+
+<h3>Byte-level BPE (what I used)</h3>
+<p>My tokenizer is <b>byte-level</b> (like GPT-2): it starts from all 256 possible bytes, so <b>any</b> text can be encoded, even emojis or Bangla, with no "unknown" token. Spaces are glued to the start of the next word, which is why GPT-2-style tokenizers show <code>Ġdog</code> (Ġ = a space).</p>
+
+<h3>The special token &lt;|endoftext|&gt;</h3>
+<p>One token is special: <code>&lt;|endoftext|&gt;</code> (called <b>EOT</b>, end of text). It's placed between documents during pretraining, so the model learns where one text ends and the next begins. Later I used it as the <b>stop token</b>: when the model writes EOT, generation stops. In fine-tuning, every answer ends with EOT, so the model learns to stop after one answer.</p>
+
+<h2>3. The code</h2>
+<div class="file">prepare.py · learning the BPE vocabulary</div>
+<pre class="code">tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+tok.decoder = decoders.ByteLevel()
+trainer = trainers.BpeTrainer(
+    vocab_size=vocab_size,
+    special_tokens=[EOT],
+    initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+)
+tok.train_from_iterator(sample(), trainer)</pre>
+<ul class="explain">
+  <li><code>ByteLevel(...)</code><span>Work on bytes, so every possible text can be encoded (no unknown tokens).</span></li>
+  <li><code>BpeTrainer(vocab_size=...)</code><span>Keep merging the most frequent pairs until there are <b>8,192</b> tokens.</span></li>
+  <li><code>special_tokens=[EOT]</code><span>Reserve <code>&lt;|endoftext|&gt;</code> as its own token.</span></li>
+  <li><code>initial_alphabet</code><span>Start from all 256 bytes.</span></li>
+  <li><code>train_from_iterator(sample(), …)</code><span>Learn the merges from a sample of the training text (the first ~300 MB, plenty to find the common pieces). It uses the Hugging Face <code>tokenizers</code> library for speed.</span></li>
+</ul>
+
+<div class="file">tokenizer.py · encode and decode</div>
+<pre class="code">def encode(self, text):      # text -> list of token IDs
+    ...
+def decode(self, ids):       # list of token IDs -> text
+    return self.bpe.decode(ids, skip_special_tokens=False)</pre>
+<ul class="explain">
+  <li><code>encode</code><span>"Can my cat eat garlic?" → a list like [9134, 616, 3852, …]. This is what goes into the model.</span></li>
+  <li><code>decode</code><span>The model's output IDs → readable text again.</span></li>
+  <li><code>meta</code><span>The tokenizer is saved inside <code>meta.json</code> <b>and inside every model checkpoint</b>, so a model is always used with exactly the tokenizer it was trained with. (Fine-tuning data is prepared with <code>--vocab_from</code>, which reuses the base model's tokenizer.)</span></li>
+</ul>
+
+<h2>4. From text files to training files</h2>
+<p><code>prepare.py</code> encodes the whole training text into token IDs and saves them as binary files:</p>
+<ul>
+  <li><b>train.bin</b> = the first 90% of the token IDs, and <b>val.bin</b> = the last 10% (the validation set).</li>
+  <li>Each ID is stored as a <b>uint16</b> (2 bytes), because 8,192 fits easily under 65,535. So 2.25 billion tokens ≈ <b>4.5 GB</b> on disk.</li>
+  <li>The text is read and encoded <b>50 MB at a time</b>, so the computer's memory never fills up.</li>
+  <li>During training, <code>np.memmap</code> reads the file <b>straight from disk</b>, only the pieces needed for each batch, instead of loading 4.5 GB into memory.</li>
+</ul>
+<div class="analogy">Instead of photocopying a 10,000-page book to read a few lines, you open the book at random pages and read just those lines. That's memmap.</div>
+
+<div class="widget">
+  <div class="wtitle">How big are my files?</div>
+  <div class="whint">Move the slider: tokens × 2 bytes per token.</div>
+  <div class="controls"><label>tokens (billions) <input type="range" id="tb" min="0.1" max="3" step="0.05" value="2.25"><b id="tbv"></b></label></div>
+  <div class="out" id="tbo"></div>
+</div>
+
+<div class="viva">
+  <div class="q">What is a token?</div>A piece of text (a word or part of a word) with an ID number. The model reads and writes token IDs, never raw letters.
+  <div class="q">Why BPE instead of characters or words?</div>Characters make texts too long; whole words give a huge vocabulary with unknown words. BPE keeps common words as one token and splits rare ones, with a fixed vocabulary (8,192 for me).
+  <div class="q">How does BPE learn?</div>Start from bytes, repeatedly merge the most frequent neighbouring pair into a new token, until the vocabulary reaches the target size.
+  <div class="q">Why did you choose 8,192 tokens?</div>Smaller than GPT-2's 50,257, because my model is small: the embedding table is vocab × 768, so a big vocabulary would waste parameters. 8,192 still covers common English words as single tokens.
+  <div class="q">What is &lt;|endoftext|&gt;?</div>A special token that marks the end of a document. The model learns to stop after it, so I use it as the stop signal when generating.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- toy BPE ----------
+let words, merges;
+function resetBPE() {
+  const text = document.getElementById("corpus").value.trim().toLowerCase();
+  words = text.split(/\s+/).map((w, i) => (i ? ["␣", ...w] : [...w]));   // a space is glued to the start of the next word
+  merges = [];
+  document.getElementById("bpe-log").textContent = "Vocabulary starts as single characters: " + [...new Set(words.flat())].join(" ");
+  drawBPE(null);
+}
+function pairCounts() {
+  const c = new Map();
+  words.forEach((w) => { for (let i = 0; i < w.length - 1; i++) { const k = w[i] + "\u0000" + w[i + 1]; c.set(k, (c.get(k) || 0) + 1); } });
+  return c;
+}
+function bestPair() {
+  let best = null, n = 0;
+  for (const [k, v] of pairCounts()) if (v > n) { best = k; n = v; }
+  return best ? [best.split("\u0000"), n] : [null, 0];
+}
+function drawBPE(highlight) {
+  const box = document.getElementById("bpe-words");
+  box.innerHTML = "";
+  words.forEach((w) => {
+    const d = document.createElement("div");
+    d.style.cssText = "display:flex;gap:3px;padding:6px;border:1px solid #e4ddcd;border-radius:10px;background:#fff";
+    for (let i = 0; i < w.length; i++) {
+      const hit = highlight && w[i] === highlight[0] && w[i + 1] === highlight[1];
+      const s = document.createElement("span");
+      s.className = "pill" + (hit ? " o" : "");
+      s.textContent = w[i];
+      d.append(s);
+      if (hit) { const s2 = document.createElement("span"); s2.className = "pill o"; s2.textContent = w[i + 1]; d.append(s2); i++; }
+    }
+    box.append(d);
+  });
+}
+document.getElementById("merge").onclick = () => {
+  const [pair, n] = bestPair();
+  if (!pair) { document.getElementById("bpe-log").textContent += "\nNo pairs left to merge."; return; }
+  drawBPE(pair);
+  setTimeout(() => {
+    words = words.map((w) => { const out = []; for (let i = 0; i < w.length; i++) { if (w[i] === pair[0] && w[i + 1] === pair[1]) { out.push(pair[0] + pair[1]); i++; } else out.push(w[i]); } return out; });
+    merges.push(pair);
+    document.getElementById("bpe-log").textContent += `\nMerge ${merges.length}: "${pair[0]}" + "${pair[1]}" → "${pair[0] + pair[1]}"  (appeared ${n} times)`;
+    drawBPE(null);
+  }, 650);
+};
+document.getElementById("bpe-reset").onclick = resetBPE;
+document.getElementById("corpus").addEventListener("change", resetBPE);
+document.getElementById("encode").onclick = () => {
+  const toks = document.getElementById("try").value.trim().toLowerCase().split(/\s+/).flatMap((w, i) => {
+    let t = i ? ["␣", ...w] : [...w];
+    merges.forEach(([a, b]) => { const out = []; for (let j = 0; j < t.length; j++) { if (t[j] === a && t[j + 1] === b) { out.push(a + b); j++; } else out.push(t[j]); } t = out; });
+    return t;
+  });
+  const vocab = [...new Set(words.flat().concat(merges.map(([a, b]) => a + b)))];
+  document.getElementById("encoded").innerHTML = toks.map((t) => `<span class="pill b">${t} <small style="opacity:.6">#${Math.max(0, vocab.indexOf(t))}</small></span>`).join("") +
+    `<div style="width:100%;font-size:14px;color:#4d5a52;margin-top:6px">${toks.length} tokens with ${merges.length} merges learned. More merges → fewer, longer tokens.</div>`;
+};
+resetBPE();
+
+// ---------- file size ----------
+const tb = document.getElementById("tb");
+const fs = () => {
+  const t = parseFloat(tb.value);
+  document.getElementById("tbv").textContent = t.toFixed(2) + " B";
+  document.getElementById("tbo").textContent = `${t.toFixed(2)} billion tokens × 2 bytes (uint16) = ${(t * 2).toFixed(2)} GB on disk\n` +
+    `as int64 in memory (8 bytes each) it would be ${(t * 8).toFixed(1)} GB → that's why training reads it with memmap instead`;
+};
+tb.addEventListener("input", fs); fs();
+</script>
+</body></html>

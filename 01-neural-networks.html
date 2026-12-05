@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural networks basics · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 1</div>
+<h1>Neural networks basics</h1>
+<p class="lead">Before my GPT makes sense, a few ideas have to click: a neural network is just a big function full of adjustable numbers, and training means nudging those numbers until the function's answers stop being wrong.</p>
+
+<h2>1. A neural network is a function with knobs</h2>
+<p>Imagine a machine that takes some numbers in and gives some numbers out. Inside, it has millions of little knobs. Each knob changes the output a tiny bit. At the start the knobs are set randomly, so the output is nonsense. <b>Training</b> means turning every knob a little, again and again, in the direction that makes the output less wrong.</p>
+<p>Those knobs are called <b>parameters</b>. There are two kinds: <b>weights</b> (how strongly one number influences the next) and <b>biases</b> (a constant added on top). My GPT has <b>98,610,176</b> of them. When people say "a 98.6 M model", that number is what they mean.</p>
+<div class="analogy">A recipe with 98 million ingredients whose amounts you don't know. You cook, taste (measure the error), and adjust every amount a tiny bit towards "tastier". After 122,000 tastings, the dish is good.</div>
+
+<h2>2. One neuron</h2>
+<p>A single neuron does three things: multiply each input by its weight, add them all up together with the bias, then pass the result through an <b>activation function</b>:</p>
+<p style="text-align:center;font:18px var(--mono)">output = activation( w₁·x₁ + w₂·x₂ + b )</p>
+<p>The part inside the brackets is called <b>z</b> (the "pre-activation"). Play with it:</p>
+
+<div class="widget">
+  <div class="wtitle">Neuron playground</div>
+  <div class="whint">Move the sliders. Watch how weights scale the inputs, the bias shifts everything, and the activation bends the result.</div>
+  <div class="controls">
+    <label>x₁ <input type="range" id="x1" min="-2" max="2" step="0.1" value="1"><span id="x1v"></span></label>
+    <label>x₂ <input type="range" id="x2" min="-2" max="2" step="0.1" value="0.5"><span id="x2v"></span></label>
+  </div>
+  <div class="controls">
+    <label>w₁ <input type="range" id="w1" min="-2" max="2" step="0.1" value="0.8"><span id="w1v"></span></label>
+    <label>w₂ <input type="range" id="w2" min="-2" max="2" step="0.1" value="-1.2"><span id="w2v"></span></label>
+    <label>b <input type="range" id="b" min="-2" max="2" step="0.1" value="0.1"><span id="bv"></span></label>
+    <label>activation <select id="act"><option>GELU</option><option>ReLU</option><option>none</option></select></label>
+  </div>
+  <svg id="neuron" viewBox="0 0 640 200" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="neuron-out"></div>
+</div>
+
+<h2>3. Activation functions: ReLU and GELU</h2>
+<p>Without an activation, stacking layers would be pointless: many straight-line (linear) steps in a row are still just one straight line. The activation adds a <b>bend</b> (non-linearity), and bends are what let a network learn complicated patterns.</p>
+<div class="term"><b>ReLU</b> (Rectified Linear Unit): <code>max(0, x)</code>. Negative numbers become exactly 0, positive numbers pass unchanged. Simple and fast. Karpathy's "Let's build GPT" video uses it.</div>
+<div class="term"><b>GELU</b> (Gaussian Error Linear Unit): <code>x · Φ(x)</code>, where Φ is the bell-curve's cumulative probability. It looks like ReLU but is <b>smooth</b>: small negative values are not cut to exactly 0, they shrink gently. GPT-2 uses it, and so does my model (the <code>--gelu</code> flag). Smooth curves give smoother gradients, which tends to train a little better.</div>
+<div class="widget">
+  <div class="wtitle">ReLU vs GELU</div>
+  <div class="whint">Move your mouse over the plot to read both values. Notice the difference just left of 0.</div>
+  <svg id="acts" viewBox="0 0 640 300" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="acts-out">Hover over the plot.</div>
+</div>
+<div class="file">model.py · FeedForward</div>
+<pre class="code">nn.GELU() if gelu else nn.ReLU(),</pre>
+<ul class="explain">
+  <li><code>nn.GELU()</code><span>GPT-2's smooth activation. My training runs pass <code>--gelu</code>, so this is the one my model uses.</span></li>
+  <li><code>else nn.ReLU()</code><span>The video's original choice, kept so the older experiments (Shakespeare, TinyStories) still work.</span></li>
+</ul>
+
+<h2>4. Layers: many neurons at once</h2>
+<p>A <b>layer</b> is many neurons side by side, all reading the same inputs. Instead of computing them one by one, the whole layer is a single <b>matrix multiplication</b>: <code>y = x · Wᵀ + b</code>. In PyTorch this is <code>nn.Linear(in_features, out_features)</code>.</p>
+<p>The number of parameters in a linear layer is easy to count: <b>in × out</b> weights plus <b>out</b> biases.</p>
+<div class="mine">My feed-forward layer <code>nn.Linear(768, 3072)</code> has 768 × 3072 = <b>2,359,296</b> weights + <b>3,072</b> biases. My model has 13 blocks, each with two of these big layers (768 → 3072 and 3072 → 768). That's where most of the 98.6 M parameters live.</div>
+<p>A <b>deep</b> network stacks many layers: the output of one layer is the input of the next. The first layers learn simple patterns, and later layers combine them into complex ones. Running the input through all layers to get an output is called the <b>forward pass</b>.</p>
+<div class="widget">
+  <div class="wtitle">A tiny network: watch the forward pass</div>
+  <div class="whint">Press Run. Signals flow from the inputs, through a hidden layer, to the output. Thicker lines = bigger weights; orange = positive, blue = negative.</div>
+  <button class="btn" id="run-net">Run forward pass</button>
+  <svg id="net" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+</div>
+
+<h2>5. Loss: how wrong is the network?</h2>
+<p>To improve, the network needs a single number that says <b>how wrong</b> it is. That number is the <b>loss</b>. Small loss = good guesses, big loss = bad guesses. My GPT uses <b>cross-entropy loss</b>: it looks at the probability the model gave to the correct next token and takes <code>−log(probability)</code>. If the model gave the right token 90%, the loss is 0.105. If it gave it only 1%, the loss is 4.6. <a href="05-training.html#loss">Full explanation and a live demo on the training page →</a></p>
+
+<h2>6. Gradient descent: walking downhill</h2>
+<p>Picture the loss as a hilly landscape, where every position is one setting of all the knobs. We want the lowest valley. The <b>gradient</b> is the slope: it points uphill, in the direction where the loss grows fastest. So we take a small step in the <b>opposite</b> direction, downhill. Repeat thousands of times. That's <b>gradient descent</b>.</p>
+<p>How big each step is, is the <b>learning rate</b>. Too small: training takes forever. Too big: you jump over the valley and bounce around, or fly off completely.</p>
+<p style="text-align:center;font:18px var(--mono)">new weight = old weight − learning_rate × gradient</p>
+<div class="widget">
+  <div class="wtitle">Gradient descent on a loss curve</div>
+  <div class="whint">Choose a learning rate and press Start. Try 0.02 (slow), 0.15 (good), 0.9 (bounces) and 1.05 (explodes).</div>
+  <div class="controls">
+    <label>learning rate <input type="range" id="lr" min="0.01" max="1.1" step="0.01" value="0.15"><b id="lrv"></b></label>
+    <button class="btn" id="gd-start">Start</button>
+    <button class="btn ghost" id="gd-reset">Reset</button>
+  </div>
+  <svg id="gd" viewBox="0 0 640 280" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="gd-out"></div>
+</div>
+<div class="mine">My base model's learning rate peaked at <b>0.0006</b> (6e-4) and the fine-tunes used <b>0.0001</b> (1e-4). They are small because a 98.6 M-parameter landscape is very bumpy. I also used a <b>warm-up</b> and a <b>cosine schedule</b> (explained on the training page), so the step size changes during training.</div>
+
+<h2>7. Backpropagation: who is to blame?</h2>
+<p>The loss depends on every one of the 98.6 M parameters. <b>Backpropagation</b> works out, for each parameter, how much the loss would change if that parameter moved a little. That number is its <b>gradient</b>. It starts at the loss and walks <b>backwards</b> through the network layer by layer, using the <b>chain rule</b> from calculus: the gradient of a parameter = (how the loss depends on the layer's output) × (how that output depends on the parameter).</p>
+<div class="analogy">A football team loses a match. Backprop is the coach going backwards through every play to decide how much each player contributed to the loss, so each one knows exactly what to change.</div>
+<p>I never write the calculus myself: PyTorch's <b>autograd</b> records every operation in the forward pass and does the backward pass automatically when I call <code>loss.backward()</code>.</p>
+
+<h2>8. The training step in my code</h2>
+<p>Everything above comes together in four lines that run 122,000 times:</p>
+<div class="file">train.py · the training loop</div>
+<pre class="code">_, loss = model(xb, yb)             # 1. predict + measure how wrong
+optimizer.zero_grad(set_to_none=True)   # 2. clear old gradients
+scaler.scale(loss).backward()           # 3. backpropagation
+scaler.step(optimizer)                  # 4. update the numbers</pre>
+<ul class="explain">
+  <li><code>model(xb, yb)</code><span><b>Forward pass</b>: the batch of text <code>xb</code> goes in, the model guesses the next tokens and compares them with the real ones <code>yb</code>, giving the <b>loss</b>.</span></li>
+  <li><code>zero_grad</code><span>Gradients add up in PyTorch, so last step's gradients are cleared first.</span></li>
+  <li><code>.backward()</code><span><b>Backpropagation</b>: computes the gradient of every parameter. (<code>scaler</code> is only for mixed precision, see the training page.)</span></li>
+  <li><code>optimizer.step()</code><span><b>Gradient descent</b>: the optimizer (AdamW) moves every parameter a small step downhill.</span></li>
+</ul>
+
+<h2>9. Training loss, validation loss, overfitting</h2>
+<p>The data is split: <b>training data</b> (the model learns from it) and <b>validation data</b> (kept aside, never trained on). The <b>validation loss</b> shows how well the model does on text it has never seen. If training loss keeps falling but validation loss starts rising, the model is <b>memorising</b> instead of learning: that's <b>overfitting</b>. My training checks both every 2,000 steps and saves the version with the <b>best validation loss</b>.</p>
+<div class="term"><b>Dropout</b>: during training, randomly switch off a fraction of the numbers (e.g. 10%) at each step, so the network can't depend on any single path. It fights overfitting. My base model used dropout 0 (with 2.25 B tokens and about one pass over the data there was no risk of memorising), and my fine-tunes used 0.1 (small datasets, several passes).</div>
+
+<div class="viva">
+  <div class="q">What is a parameter?</div>A number inside the network that is learned during training: a weight or a bias. My model has 98,610,176.
+  <div class="q">Why do we need activation functions?</div>Without them, any number of layers collapses into one linear function. The non-linearity lets the network learn complex patterns. I use GELU.
+  <div class="q">What is the difference between ReLU and GELU?</div>ReLU cuts negatives to exactly 0. GELU is smooth: x times the probability a normal variable is below x, so small negatives pass slightly. GPT-2 uses GELU.
+  <div class="q">What does backpropagation do?</div>It computes the gradient of the loss with respect to every parameter using the chain rule, going backwards from the loss. PyTorch's autograd does it in <code>loss.backward()</code>.
+  <div class="q">What happens if the learning rate is too high?</div>Steps overshoot the minimum, the loss bounces or explodes. Too low, training is very slow. That's why I use warm-up and a cosine schedule.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- activation functions ----------
+const relu = (x) => Math.max(0, x);
+const gelu = (x) => 0.5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x ** 3)));
+
+// ---------- neuron playground ----------
+const ids = ["x1", "x2", "w1", "w2", "b"];
+function drawNeuron() {
+  const v = Object.fromEntries(ids.map((k) => [k, parseFloat(document.getElementById(k).value)]));
+  ids.forEach((k) => (document.getElementById(k + "v").textContent = v[k].toFixed(1)));
+  const z = v.w1 * v.x1 + v.w2 * v.x2 + v.b;
+  const act = document.getElementById("act").value;
+  const out = act === "GELU" ? gelu(z) : act === "ReLU" ? relu(z) : z;
+  const S = document.getElementById("neuron");
+  S.innerHTML = "";
+  const col = (w) => (w >= 0 ? "#d9622b" : "#2f6db5");
+  [[v.x1, v.w1, 50], [v.x2, v.w2, 150]].forEach(([x, w, y], i) => {
+    S.append(svgEl("line", { x1: 90, y1: y, x2: 300, y2: 100, stroke: col(w), "stroke-width": 1 + Math.abs(w) * 4 }));
+    S.append(svgEl("circle", { cx: 60, cy: y, r: 30, fill: "#e4eef9", stroke: "#2f6db5" }));
+    const t = svgEl("text", { x: 60, y: y + 5, "text-anchor": "middle", "font-size": 15, "font-weight": 700 }); t.textContent = `x${i + 1}=${x.toFixed(1)}`; S.append(t);
+    const wt = svgEl("text", { x: 190, y: (y + 100) / 2 - 6, "text-anchor": "middle", "font-size": 13, fill: col(w) }); wt.textContent = `w${i + 1}=${w.toFixed(1)}`; S.append(wt);
+  });
+  S.append(svgEl("circle", { cx: 330, cy: 100, r: 42, fill: "#e8f1ec", stroke: "#1f4d3a", "stroke-width": 2 }));
+  const zt = svgEl("text", { x: 330, y: 96, "text-anchor": "middle", "font-size": 14, "font-weight": 700 }); zt.textContent = "Σ + b"; S.append(zt);
+  const zv = svgEl("text", { x: 330, y: 116, "text-anchor": "middle", "font-size": 13 }); zv.textContent = `z=${z.toFixed(2)}`; S.append(zv);
+  S.append(svgEl("line", { x1: 372, y1: 100, x2: 440, y2: 100, stroke: "#1f4d3a", "stroke-width": 3 }));
+  S.append(svgEl("rect", { x: 440, y: 72, width: 80, height: 56, rx: 10, fill: "#efe7f8", stroke: "#7a4fb5" }));
+  const at = svgEl("text", { x: 480, y: 105, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: "#7a4fb5" }); at.textContent = act; S.append(at);
+  S.append(svgEl("line", { x1: 520, y1: 100, x2: 560, y2: 100, stroke: "#1f4d3a", "stroke-width": 3 }));
+  const ot = svgEl("text", { x: 600, y: 106, "text-anchor": "middle", "font-size": 18, "font-weight": 700, fill: "#1f4d3a" }); ot.textContent = out.toFixed(2); S.append(ot);
+  document.getElementById("neuron-out").textContent =
+    `z = w1·x1 + w2·x2 + b = ${v.w1.toFixed(1)}×${v.x1.toFixed(1)} + ${v.w2.toFixed(1)}×${v.x2.toFixed(1)} + ${v.b.toFixed(1)} = ${z.toFixed(3)}\n` +
+    `output = ${act}(z) = ${out.toFixed(3)}` + (act === "ReLU" && z < 0 ? "   ← ReLU cut the negative to 0" : act === "GELU" && z < 0 ? "   ← GELU shrinks negatives but doesn't cut them to exactly 0" : "");
+}
+[...ids, "act"].forEach((k) => document.getElementById(k).addEventListener("input", drawNeuron));
+drawNeuron();
+
+// ---------- ReLU vs GELU plot ----------
+(function () {
+  const S = document.getElementById("acts");
+  const X = (x) => 320 + x * 70, Y = (y) => 220 - y * 60;
+  S.append(svgEl("line", { x1: 20, y1: Y(0), x2: 620, y2: Y(0), stroke: "#c9bfa8" }));
+  S.append(svgEl("line", { x1: X(0), y1: 10, x2: X(0), y2: 290, stroke: "#c9bfa8" }));
+  for (let t = -4; t <= 4; t++) { const l = svgEl("text", { x: X(t), y: Y(0) + 18, "text-anchor": "middle", "font-size": 11, fill: "#7c887f" }); l.textContent = t; S.append(l); }
+  const path = (f) => { let d = ""; for (let x = -4.2; x <= 4.2; x += 0.05) d += (d ? "L" : "M") + X(x).toFixed(1) + "," + Y(f(x)).toFixed(1); return d; };
+  S.append(svgEl("path", { d: path(relu), fill: "none", stroke: "#2f6db5", "stroke-width": 3 }));
+  S.append(svgEl("path", { d: path(gelu), fill: "none", stroke: "#d9622b", "stroke-width": 3 }));
+  [["ReLU", "#2f6db5", 40], ["GELU", "#d9622b", 64]].forEach(([n, c, y]) => { const t = svgEl("text", { x: 40, y, "font-size": 15, "font-weight": 700, fill: c }); t.textContent = "— " + n; S.append(t); });
+  const cursor = svgEl("line", { x1: 0, y1: 10, x2: 0, y2: 290, stroke: "#1f4d3a", "stroke-dasharray": "4 4", opacity: 0 });
+  S.append(cursor);
+  S.addEventListener("mousemove", (e) => {
+    const r = S.getBoundingClientRect();
+    const px = ((e.clientX - r.left) / r.width) * 640;
+    const x = (px - 320) / 70;
+    cursor.setAttribute("x1", px); cursor.setAttribute("x2", px); cursor.setAttribute("opacity", 1);
+    document.getElementById("acts-out").textContent = `x = ${x.toFixed(2)}   ReLU(x) = ${relu(x).toFixed(3)}   GELU(x) = ${gelu(x).toFixed(3)}`;
+  });
+})();
+
+// ---------- tiny network forward pass ----------
+(function () {
+  const S = document.getElementById("net");
+  const layers = [[60, [70, 190]], [320, [40, 130, 220]], [580, [130]]];
+  const W1 = [[0.9, -0.6, 0.4], [0.3, 0.8, -0.7]], W2 = [[0.7], [-0.5], [0.9]];
+  const x = [1.0, 0.5];
+  const lines = [];
+  layers[0][1].forEach((y1, i) => layers[1][1].forEach((y2, j) => lines.push([layers[0][0], y1, layers[1][0], y2, W1[i][j], 0])));
+  layers[1][1].forEach((y1, i) => layers[2][1].forEach((y2, j) => lines.push([layers[1][0], y1, layers[2][0], y2, W2[i][j], 1])));
+  const els = lines.map(([x1, y1, x2, y2, w]) => { const l = svgEl("line", { x1, y1, x2, y2, stroke: w >= 0 ? "#d9622b" : "#2f6db5", "stroke-width": 1 + Math.abs(w) * 5, opacity: 0.25 }); S.append(l); return l; });
+  const h = W1[0].map((_, j) => gelu(x[0] * W1[0][j] + x[1] * W1[1][j]));
+  const o = h.reduce((s, hj, j) => s + hj * W2[j][0], 0);
+  const vals = [x, h, [o]];
+  const labels = [];
+  layers.forEach(([lx, ys], li) => ys.forEach((y, k) => {
+    S.append(svgEl("circle", { cx: lx, cy: y, r: 26, fill: li === 0 ? "#e4eef9" : li === 1 ? "#e8f1ec" : "#fbe9df", stroke: "#1f4d3a" }));
+    const t = svgEl("text", { x: lx, y: y + 5, "text-anchor": "middle", "font-size": 13, "font-weight": 700 }); t.textContent = li === 0 ? vals[0][k].toFixed(1) : "?"; S.append(t); labels.push([li, k, t]);
+  }));
+  [["inputs", 60], ["hidden layer (GELU)", 320], ["output", 580]].forEach(([n, lx]) => { const t = svgEl("text", { x: lx, y: 255, "text-anchor": "middle", "font-size": 13, fill: "#4d5a52" }); t.textContent = n; S.append(t); });
+  document.getElementById("run-net").onclick = () => {
+    labels.forEach(([li, , t]) => { if (li) t.textContent = "?"; });
+    els.forEach((l) => l.setAttribute("opacity", 0.25));
+    setTimeout(() => { lines.forEach((ln, i) => { if (ln[5] === 0) els[i].setAttribute("opacity", 1); }); }, 200);
+    setTimeout(() => labels.forEach(([li, k, t]) => { if (li === 1) t.textContent = h[k].toFixed(2); }), 900);
+    setTimeout(() => { lines.forEach((ln, i) => { if (ln[5] === 1) els[i].setAttribute("opacity", 1); }); }, 1300);
+    setTimeout(() => labels.forEach(([li, , t]) => { if (li === 2) t.textContent = o.toFixed(2); }), 2000);
+  };
+})();
+
+// ---------- gradient descent ----------
+(function () {
+  const S = document.getElementById("gd");
+  const f = (w) => 0.5 * (w - 1) ** 2 + 0.25 * Math.sin(3 * w) + 0.4;   // a bumpy "loss landscape"
+  const df = (w) => (w - 1) + 0.75 * Math.cos(3 * w);
+  const X = (w) => 40 + (w + 3) * 80, Y = (y) => 250 - y * 45;
+  let d = ""; for (let w = -3; w <= 4.5; w += 0.02) d += (d ? "L" : "M") + X(w).toFixed(1) + "," + Y(f(w)).toFixed(1);
+  S.append(svgEl("path", { d, fill: "none", stroke: "#1f4d3a", "stroke-width": 3 }));
+  const lab = svgEl("text", { x: 40, y: 22, "font-size": 13, fill: "#4d5a52" }); lab.textContent = "loss ↑   (x-axis: the value of one weight)"; S.append(lab);
+  const trail = svgEl("g"); S.append(trail);
+  const ball = svgEl("circle", { r: 9, fill: "#d9622b" }); S.append(ball);
+  let w = -2.6, timer = null, steps = 0;
+  const place = () => { ball.setAttribute("cx", X(w)); ball.setAttribute("cy", Y(f(w)) - 9); };
+  const out = document.getElementById("gd-out");
+  const lr = document.getElementById("lr");
+  const show = () => (document.getElementById("lrv").textContent = parseFloat(lr.value).toFixed(2));
+  lr.addEventListener("input", show); show();
+  const reset = () => { clearInterval(timer); w = -2.6; steps = 0; trail.innerHTML = ""; place(); out.textContent = "weight = -2.60, loss = " + f(w).toFixed(3); };
+  document.getElementById("gd-reset").onclick = reset;
+  document.getElementById("gd-start").onclick = () => {
+    reset();
+    timer = setInterval(() => {
+      const g = df(w);
+      trail.append(svgEl("circle", { cx: X(w), cy: Y(f(w)) - 9, r: 3, fill: "#d9622b", opacity: 0.4 }));
+      w = w - parseFloat(lr.value) * g;
+      steps += 1;
+      if (Math.abs(w) > 6) { clearInterval(timer); out.textContent = `step ${steps}: the weight flew off to ${w.toFixed(1)}. The learning rate is too big, so training EXPLODES.`; return; }
+      place();
+      out.textContent = `step ${steps}: gradient = ${g.toFixed(3)}  →  weight = weight − lr × gradient = ${w.toFixed(3)}   loss = ${f(w).toFixed(3)}`;
+      if (steps >= 60) clearInterval(timer);
+    }, 120);
+  };
+  reset();
+})();
+</script>
+</body></html>

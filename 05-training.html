@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pretraining my base model · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 1 · Chapter 5</div>
+<h1>Pretraining my base model</h1>
+<p class="lead">Pretraining is where my GPT learned English and general knowledge, by reading 2.25 billion tokens and practising one task over and over: <b>predict the next token</b>. This page covers the data, the loss, the optimizer, every training trick I used, and how I ran it on Kaggle's free GPUs.</p>
+
+<div class="stats">
+  <div class="stat"><div class="v">2.25 B</div><div class="l">tokens (85% FineWeb-Edu, 15% Wikipedia)</div></div>
+  <div class="stat"><div class="v">122,000</div><div class="l">steps × 64 sequences × 256 tokens</div></div>
+  <div class="stat"><div class="v">~33 h</div><div class="l">GPU time over 4 Kaggle runs (Tesla T4)</div></div>
+  <div class="stat"><div class="v">9.14 → 2.87</div><div class="l">validation loss</div></div>
+</div>
+
+<h2>1. The data</h2>
+<p><code>get_general_data.py</code> downloaded and mixed two open datasets:</p>
+<ul>
+  <li><b>FineWeb-Edu (85%)</b>: educational web pages, filtered for quality by Hugging Face. Good for clear, factual English.</li>
+  <li><b>Wikipedia (15%)</b>: encyclopedia articles, for broad knowledge.</li>
+</ul>
+<p>Then <code>prepare.py</code> trained the 8,192-token BPE tokenizer and turned everything into <code>train.bin</code> (90%) and <code>val.bin</code> (10%). <a href="02-tokens.html">See chapter 2 →</a></p>
+<div class="mine">Why about 2 billion tokens? A common rule of thumb (the "Chinchilla" result) is about <b>20 training tokens per parameter</b>: 98.6 M × 20 ≈ 2 B. My 122,000 steps × 64 × 256 = <b>2.0 B tokens</b>, roughly one pass over the data.</div>
+
+<h2>2. Making training examples: input and target</h2>
+<p>Every training example is a random chunk of 256 tokens from <code>train.bin</code>. The <b>target</b> is the same chunk shifted one token to the right: at every position, the right answer is simply the next token. One chunk therefore gives <b>256 practice questions at once</b> (thanks to the causal mask).</p>
+<div class="widget">
+  <div class="wtitle">x and y: shifted by one</div>
+  <div class="whint">Press Shuffle to take a new random chunk. Each column is one practice question: "given everything up to here, what comes next?"</div>
+  <button class="btn" id="xy-new">Shuffle</button>
+  <div id="xy" style="overflow-x:auto;margin-top:10px"></div>
+</div>
+<div class="file">train.py · get_batch</div>
+<pre class="code">data = np.memmap(data_dir / f"{split}.bin", dtype=tok.dtype, mode="r")
+ix = torch.randint(len(data) - args.block_size, (args.batch_size,))  # random offsets
+x = torch.stack([torch.from_numpy(data[i:i + args.block_size].astype(np.int64)) for i in ix])
+y = torch.stack([torch.from_numpy(data[i + 1:i + 1 + args.block_size].astype(np.int64)) for i in ix])</pre>
+<ul class="explain">
+  <li><code>np.memmap(...)</code><span>Read the 4.5 GB file straight from disk, only the needed parts.</span></li>
+  <li><code>torch.randint(...)</code><span>64 random starting positions (batch size 64).</span></li>
+  <li><code>x = data[i : i+256]</code><span>The input: 256 tokens.</span></li>
+  <li><code>y = data[i+1 : i+257]</code><span>The target: the same tokens shifted by one, the "next token" at each position.</span></li>
+</ul>
+
+<h2 id="loss">3. The loss: cross-entropy</h2>
+<p>At each position, the model outputs 8,192 probabilities (one per token). <b>Cross-entropy loss</b> looks only at the probability given to the <b>correct</b> next token and takes <code>−log(p)</code>:</p>
+<ul>
+  <li>p = 1.0 (certain and right) → loss 0</li>
+  <li>p = 0.5 → loss 0.69</li>
+  <li>p = 0.01 → loss 4.6</li>
+</ul>
+<p>The loss for a batch is the average over all 64 × 256 positions. Training = making this number smaller.</p>
+<div class="widget">
+  <div class="wtitle">Cross-entropy, live</div>
+  <div class="whint">"My cat ate the ___". The correct next token is <b>fish</b>. Move the model's scores (logits) and watch softmax and the loss change.</div>
+  <div id="ce-sliders"></div>
+  <svg id="ce-bars" viewBox="0 0 640 170" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="ce-out"></div>
+</div>
+<div class="mine">At the very start, my model guessed randomly among 8,192 tokens: p ≈ 1/8,192, so loss ≈ −log(1/8,192) = <b>9.01</b>. My first measured validation loss was <b>9.14</b>, right where it should be. After training it reached <b>2.87</b>, meaning the correct token gets on average about e^−2.87 ≈ <b>5.7%</b> probability out of 8,192 choices (the "perplexity" is e^2.87 ≈ 17.6: as unsure as picking among ~18 equally likely tokens).</div>
+<div class="file">model.py · forward</div>
+<pre class="code">loss = F.cross_entropy(logits.view(B * T, C), targets.view(B * T))</pre>
+<ul class="explain">
+  <li><code>logits.view(B*T, C)</code><span>Flatten 64 × 256 positions into one long list of 16,384 predictions, each with 8,192 scores.</span></li>
+  <li><code>targets.view(B*T)</code><span>The 16,384 correct next tokens.</span></li>
+  <li><code>F.cross_entropy</code><span>Softmax + −log(p of correct token), averaged. Positions marked −100 are skipped (used in fine-tuning, chapter 7).</span></li>
+</ul>
+
+<h2>4. The optimizer: AdamW</h2>
+<p>Plain gradient descent uses the same step size for every parameter. <b>Adam</b> is smarter. For every parameter it keeps two running averages:</p>
+<ul>
+  <li><b>momentum</b> (β₁ = 0.9): the average direction of recent gradients, so steps keep going in a consistent direction instead of zig-zagging.</li>
+  <li><b>average squared gradient</b> (β₂ = <b>0.95</b> in my training, like GPT-2): parameters with big, noisy gradients take smaller steps; quiet parameters take bigger ones.</li>
+</ul>
+<p><b>AdamW</b> adds <b>weight decay</b> the correct ("decoupled") way: at each step every weight matrix is pulled a tiny bit towards zero, so no single weight grows huge. I used weight decay <b>0.1</b> (GPT-2's value), applied only to the 2-D weight matrices, not to biases or LayerNorm.</p>
+<div class="file">train.py · the optimizer</div>
+<pre class="code">optimizer = torch.optim.AdamW(
+    [{"params": [p for p in params if p.dim() >= 2], "weight_decay": args.weight_decay},
+     {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0}],
+    lr=args.lr, betas=(0.9, args.beta2),
+)</pre>
+<ul class="explain">
+  <li><code>p.dim() >= 2</code><span>Weight matrices (and embeddings): get weight decay 0.1.</span></li>
+  <li><code>p.dim() < 2</code><span>Biases and LayerNorm scales: no weight decay (shrinking them doesn't help).</span></li>
+  <li><code>betas=(0.9, 0.95)</code><span>β₁ for momentum, β₂ for the squared-gradient average.</span></li>
+</ul>
+<div class="analogy">Weight decay is a gentle rubber band attached to every weight, pulling it back towards zero. A weight only stays big if it's really useful. That keeps the model simpler and generalising better.</div>
+
+<h2>5. Learning-rate schedule: warm-up + cosine</h2>
+<p>The learning rate is not constant. For the first <b>1,000 steps</b> it rises from almost 0 to the peak <b>6e-4</b> (<b>warm-up</b>), because at the start the weights are random and big steps could wreck the model. Then it slowly falls along a <b>cosine curve</b> down to <b>6e-5</b> (a tenth) at step 122,000, so the model "settles" into a good spot at the end.</p>
+<div class="widget">
+  <div class="wtitle">My real learning-rate schedule</div>
+  <div class="whint">Hover over the curve to read the learning rate at any step.</div>
+  <svg id="lr" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="lr-out">Hover over the plot.</div>
+</div>
+<div class="file">train.py · get_lr</div>
+<pre class="code">if it < args.warmup:
+    return args.lr * (it + 1) / args.warmup
+progress = (it - args.warmup) / max(1, args.max_iters - args.warmup)
+return args.lr / 10 + 0.5 * (args.lr - args.lr / 10) * (1 + math.cos(math.pi * progress))</pre>
+
+<h2>6. Gradient clipping</h2>
+<p>Sometimes one unlucky batch produces a huge gradient, which would make one giant step and destroy what the model has learned. <b>Gradient clipping</b> measures the total size (norm) of all gradients together, and if it's above <b>1.0</b>, scales them all down so the norm is exactly 1.0. The direction stays the same; only the step is capped.</p>
+<div class="widget">
+  <div class="wtitle">Clip a gradient</div>
+  <div class="whint">The gradient arrow's length is its norm. Move the slider: above 1.0 it gets shrunk back.</div>
+  <div class="controls"><label>gradient norm <input type="range" id="gn" min="0.1" max="5" step="0.1" value="3.2"><b id="gnv"></b></label></div>
+  <svg id="clip" viewBox="0 0 640 140" width="100%" style="max-width:640px"></svg>
+</div>
+<pre class="code">torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)   # grad_clip = 1.0</pre>
+
+<h2>7. Mixed precision (AMP)</h2>
+<p>Normally numbers are stored in 32 bits (float32). The T4 GPU computes much faster in <b>16-bit</b> (float16). <b>Automatic Mixed Precision</b> (<code>--amp</code>) runs the forward pass in float16 where it's safe, and keeps the important parts in float32. The danger: very small gradients round to zero in float16 ("underflow"). The <b>GradScaler</b> multiplies the loss by a big number before backward (so gradients are big enough), then divides them back before the update.</p>
+<pre class="code">with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=args.amp):
+    _, loss = model(xb, yb)
+scaler.scale(loss).backward()
+scaler.step(optimizer)
+scaler.update()</pre>
+
+<h2>8. The full training loop</h2>
+<div class="widget">
+  <div class="wtitle">One training step, animated</div>
+  <div class="whint">Press Play to see the cycle that ran 122,000 times.</div>
+  <button class="btn" id="loop-play">Play</button>
+  <svg id="loop" viewBox="0 0 640 300" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="loop-out"></div>
+</div>
+<ul>
+  <li>Every <b>2,000 steps</b>: measure train and validation loss (averaged over 100 batches each), save <code>ckpt.pt</code> if the validation loss is the best so far, and always save <code>last.pt</code>.</li>
+  <li><code>last.pt</code> also stores the optimizer and step number, so a stopped run can <b>resume</b> exactly where it left off.</li>
+</ul>
+
+<h2>9. Training on Kaggle in 4 runs</h2>
+<p>Kaggle gives free Tesla T4 GPUs but stops every session after 12 hours. 122,000 steps needed about 33 GPU hours, so I added two features to <code>train.py</code>:</p>
+<ul>
+  <li><code>--max_hours 10</code>: before the 12-hour limit, save everything to <code>last.pt</code> and stop cleanly.</li>
+  <li><code>--resume last.pt</code>: the next run loads the model, the optimizer state, the step and the log, and continues as if nothing happened.</li>
+</ul>
+<div class="file">make_kaggle_notebook.py · my base model's command</div>
+<pre class="code">python train.py --data /tmp/data/general --out out/general \
+  --n_embd 768 --n_head 12 --n_layer 13 --lr 6e-4 --max_iters 122000 \
+  --block_size 256 --batch_size 64 --dropout 0 --warmup 1000 \
+  --eval_interval 2000 --eval_iters 100 \
+  --gelu --tie --grad_clip 1.0 --weight_decay 0.1 --beta2 0.95 --amp --max_hours 10</pre>
+<table>
+  <tr><th>Flag</th><th>Meaning</th></tr>
+  <tr><td><code>--n_embd 768 --n_head 12 --n_layer 13</code></td><td>model size: 98.6 M parameters</td></tr>
+  <tr><td><code>--lr 6e-4 --warmup 1000</code></td><td>peak learning rate and warm-up steps (then cosine to 6e-5)</td></tr>
+  <tr><td><code>--max_iters 122000</code></td><td>total training steps</td></tr>
+  <tr><td><code>--block_size 256 --batch_size 64</code></td><td>context window and sequences per step (16,384 tokens per step)</td></tr>
+  <tr><td><code>--dropout 0</code></td><td>no dropout: with ~1 pass over 2 B tokens there's little risk of memorising</td></tr>
+  <tr><td><code>--gelu --tie</code></td><td>GELU activation, weight tying</td></tr>
+  <tr><td><code>--grad_clip 1.0 --weight_decay 0.1 --beta2 0.95</code></td><td>GPT-2's training settings</td></tr>
+  <tr><td><code>--amp</code></td><td>mixed precision (faster on the T4)</td></tr>
+  <tr><td><code>--max_hours 10</code></td><td>stop and save before Kaggle's 12-hour limit</td></tr>
+</table>
+<div class="widget">
+  <div class="wtitle">Validation loss over training</div>
+  <div class="whint">Start (9.14) and end (2.87) are my real measured values; the curve between them shows the typical shape (fast drop, then slow improvement).</div>
+  <svg id="curve" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+</div>
+
+<h2>10. My learning path before the final model</h2>
+<table>
+  <tr><th>Stage</th><th>Data</th><th>Model</th><th>What I learned</th></tr>
+  <tr><td>Shakespeare</td><td>1 MB, characters</td><td>small, laptop</td><td>the whole pipeline works (Karpathy's video)</td></tr>
+  <tr><td>TinyStories</td><td>simple stories, BPE 4,096</td><td>~52 M, Kaggle</td><td>BPE, memmap, long training, resume</td></tr>
+  <tr><td><b>General (final)</b></td><td>2.25 B tokens, BPE 8,192</td><td><b>98.6 M</b>, 4 Kaggle runs</td><td>GPT-2 tricks: GELU, tying, warm-up + cosine, clipping, weight decay, AMP</td></tr>
+</table>
+
+<div class="viva">
+  <div class="q">What is the training objective?</div>Next-token prediction: given the previous tokens, predict the next one, using cross-entropy loss.
+  <div class="q">Why was the starting loss about 9?</div>A random model spreads probability evenly over 8,192 tokens: −ln(1/8192) ≈ 9.01. My first measurement was 9.14.
+  <div class="q">What does AdamW do differently from SGD?</div>It keeps momentum and a running average of squared gradients per parameter (adaptive step sizes), and applies weight decay decoupled from the gradient update.
+  <div class="q">Why warm-up?</div>At the start the weights are random and Adam's statistics are not yet reliable; big steps could destabilise training. Warm-up grows the learning rate over 1,000 steps.
+  <div class="q">Why gradient clipping?</div>To cap occasional huge gradients at norm 1.0, so one bad batch can't wreck the model.
+  <div class="q">What is mixed precision?</div>Computing in float16 for speed, with a GradScaler to prevent small gradients from rounding to zero.
+  <div class="q">How did you train for 33 hours on 12-hour sessions?</div>Auto-stop after 10 hours (saving last.pt with model, optimizer, step, log), then resume in the next run.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+// ---------- x / y shift ----------
+const texts = [
+  ["The", " cat", " sat", " on", " the", " warm", " mat", "."],
+  ["Dogs", " need", " fresh", " water", " every", " day", " to", " stay"],
+  ["The", " heart", " pumps", " blood", " through", " the", " body", "."],
+];
+let ti = 0;
+function drawXY() {
+  const t = texts[ti % texts.length]; ti++;
+  const x = t.slice(0, 7), y = t.slice(1, 8);
+  document.getElementById("xy").innerHTML = `<table style="width:auto"><tr><th>position</th>${x.map((_, i) => `<th>${i}</th>`).join("")}</tr>
+    <tr><td><b>x (input)</b></td>${x.map((w) => `<td><span class="pill b">${w.replace(" ", "␣")}</span></td>`).join("")}</tr>
+    <tr><td><b>y (target)</b></td>${y.map((w) => `<td><span class="pill o">${w.replace(" ", "␣")}</span></td>`).join("")}</tr></table>
+    <div style="font-size:14px;color:#4d5a52">At position 2 the model sees "${x.slice(0, 3).join("")}" and must predict "${y[2]}". Real chunks are 256 tokens long.</div>`;
+}
+document.getElementById("xy-new").onclick = drawXY; drawXY();
+
+// ---------- cross-entropy ----------
+const cands = ["fish", "food", "mouse", "car"], init = [2.0, 1.2, 0.8, -1.0];
+const sl = document.getElementById("ce-sliders");
+cands.forEach((c, i) => sl.insertAdjacentHTML("beforeend", `<div class="controls"><label style="min-width:260px">logit "${c}"${i === 0 ? " ✓ correct" : ""} <input type="range" min="-4" max="6" step="0.1" value="${init[i]}" data-i="${i}"></label></div>`));
+function drawCE() {
+  const z = [...sl.querySelectorAll("input")].map((e) => +e.value);
+  const p = softmax(z), loss = -Math.log(p[0]);
+  const S = document.getElementById("ce-bars"); S.innerHTML = "";
+  p.forEach((pi, i) => {
+    S.append(svgEl("rect", { x: 120, y: 15 + i * 38, width: pi * 480, height: 26, rx: 6, fill: i === 0 ? "#1f4d3a" : "#c9bfa8" }));
+    const t = svgEl("text", { x: 110, y: 33 + i * 38, "text-anchor": "end", "font-size": 14, "font-weight": 600 }); t.textContent = cands[i]; S.append(t);
+    const v = svgEl("text", { x: 126 + pi * 480, y: 33 + i * 38, "font-size": 13 }); v.textContent = (pi * 100).toFixed(1) + "%"; S.append(v);
+  });
+  document.getElementById("ce-out").textContent = `softmax: p(fish) = e^${z[0].toFixed(1)} / Σe^z = ${p[0].toFixed(3)}\nloss = −log(p(fish)) = −log(${p[0].toFixed(3)}) = ${loss.toFixed(3)}` +
+    (loss < 0.2 ? "   ← confident and right: tiny loss" : loss > 2 ? "   ← the correct token got little probability: big loss" : "");
+}
+sl.addEventListener("input", drawCE); drawCE();
+
+// ---------- learning-rate schedule ----------
+(function () {
+  const lr = 6e-4, W = 1000, N = 122000;
+  const f = (it) => (it < W ? lr * (it + 1) / W : lr / 10 + 0.5 * (lr - lr / 10) * (1 + Math.cos(Math.PI * (it - W) / (N - W))));
+  const S = document.getElementById("lr");
+  const X = (it) => 50 + (it / N) * 570, Y = (v) => 230 - (v / lr) * 200;
+  let d = ""; for (let it = 0; it <= N; it += 250) d += (d ? "L" : "M") + X(it).toFixed(1) + "," + Y(f(it)).toFixed(1);
+  S.append(svgEl("path", { d, fill: "none", stroke: "#1f4d3a", "stroke-width": 3 }));
+  S.append(svgEl("line", { x1: 50, y1: 230, x2: 625, y2: 230, stroke: "#c9bfa8" }));
+  [[0, "0"], [30500, "30.5k"], [61000, "61k"], [91500, "91.5k"], [122000, "122k"]].forEach(([it, l]) => { const t = svgEl("text", { x: X(it), y: 248, "text-anchor": "middle", "font-size": 11, fill: "#7c887f" }); t.textContent = l; S.append(t); });
+  [[lr, "6e-4"], [lr / 10, "6e-5"]].forEach(([v, l]) => { const t = svgEl("text", { x: 45, y: Y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "#7c887f" }); t.textContent = l; S.append(t); });
+  const dot = svgEl("circle", { r: 6, fill: "#d9622b", cx: -10, cy: -10 }); S.append(dot);
+  S.addEventListener("mousemove", (e) => {
+    const r = S.getBoundingClientRect(); const px = ((e.clientX - r.left) / r.width) * 640;
+    const it = Math.max(0, Math.min(N, Math.round(((px - 50) / 570) * N)));
+    dot.setAttribute("cx", X(it)); dot.setAttribute("cy", Y(f(it)));
+    document.getElementById("lr-out").textContent = `step ${fmt(it)}: learning rate = ${f(it).toExponential(2)}` + (it < W ? "   (warm-up: rising)" : "   (cosine decay)");
+  });
+})();
+
+// ---------- gradient clipping ----------
+function drawClip() {
+  const g = +document.getElementById("gn").value; document.getElementById("gnv").textContent = g.toFixed(1);
+  const S = document.getElementById("clip"); S.innerHTML = "";
+  const L = (n) => 40 + n * 110;
+  S.append(svgEl("line", { x1: L(1), y1: 10, x2: L(1), y2: 130, stroke: "#c0392b", "stroke-dasharray": "5 5" }));
+  const t = svgEl("text", { x: L(1) + 6, y: 22, "font-size": 12, fill: "#c0392b" }); t.textContent = "max norm 1.0"; S.append(t);
+  S.append(svgEl("line", { x1: 40, y1: 55, x2: L(g), y2: 55, stroke: "#c9bfa8", "stroke-width": 8, "stroke-linecap": "round" }));
+  const a = svgEl("text", { x: 40, y: 42, "font-size": 12, fill: "#4d5a52" }); a.textContent = `original gradient: norm ${g.toFixed(1)}`; S.append(a);
+  const c = Math.min(g, 1);
+  S.append(svgEl("line", { x1: 40, y1: 105, x2: L(c), y2: 105, stroke: "#1f4d3a", "stroke-width": 8, "stroke-linecap": "round" }));
+  const b = svgEl("text", { x: 40, y: 92, "font-size": 12, fill: "#1f4d3a" }); b.textContent = g > 1 ? `after clipping: every gradient × ${(1 / g).toFixed(2)} → norm 1.0` : "after clipping: unchanged (already ≤ 1.0)"; S.append(b);
+}
+document.getElementById("gn").addEventListener("input", drawClip); drawClip();
+
+// ---------- training loop animation ----------
+(function () {
+  const S = document.getElementById("loop");
+  const st = [["1. get_batch", "64 random chunks of 256 tokens (x) + targets (y)"], ["2. forward", "model(x) → logits → cross-entropy loss"], ["3. zero_grad", "clear the old gradients"], ["4. backward", "backpropagation: gradient of all 98.6 M parameters"], ["5. clip", "cap the gradient norm at 1.0"], ["6. step", "AdamW updates every parameter (lr from the schedule)"]];
+  const cx = 320, cy = 150, R = 110;
+  const nodes = st.map((s, i) => {
+    const a = -Math.PI / 2 + (i / st.length) * 2 * Math.PI, x = cx + R * Math.cos(a) * 1.9, y = cy + R * Math.sin(a);
+    const g = svgEl("g");
+    g.append(svgEl("rect", { x: x - 70, y: y - 20, width: 140, height: 40, rx: 10, fill: "#e8f1ec", stroke: "#c9bfa8", "stroke-width": 1.5 }));
+    const t = svgEl("text", { x, y: y + 5, "text-anchor": "middle", "font-size": 14, "font-weight": 700 }); t.textContent = s[0]; g.append(t);
+    S.append(g); return g;
+  });
+  const center = svgEl("text", { x: cx, y: cy + 6, "text-anchor": "middle", "font-size": 15, fill: "#d9622b", "font-weight": 700 }); center.textContent = "step 0"; S.append(center);
+  let k = 0, step = 0, timer = null;
+  document.getElementById("loop-play").onclick = () => {
+    clearInterval(timer); k = 0; step = 0;
+    timer = setInterval(() => {
+      nodes.forEach((n, i) => n.querySelector("rect").setAttribute("stroke", i === k ? "#d9622b" : "#c9bfa8"));
+      nodes.forEach((n, i) => n.querySelector("rect").setAttribute("stroke-width", i === k ? 3.5 : 1.5));
+      document.getElementById("loop-out").textContent = `${st[k][0]}: ${st[k][1]}`;
+      k = (k + 1) % st.length; if (k === 0) { step++; center.textContent = `step ${step}  (of 122,000)`; }
+      if (step >= 3) clearInterval(timer);
+    }, 900);
+  };
+})();
+
+// ---------- loss curve ----------
+(function () {
+  const S = document.getElementById("curve");
+  const X = (s) => 50 + (s / 122000) * 570, Y = (l) => 230 - ((l - 2) / 7.5) * 210;
+  const f = (s) => 2.87 + (9.14 - 2.87) * Math.exp(-s / 2500) * 0.55 + (9.14 - 2.87) * 0.45 * Math.exp(-s / 30000) - 0.0 * s;
+  const g = (s) => (s === 0 ? 9.14 : 2.87 + (f(s) - f(122000)) * ((9.14 - 2.87) / (f(0) - f(122000))));
+  let d = ""; for (let s = 0; s <= 122000; s += 500) d += (d ? "L" : "M") + X(s).toFixed(1) + "," + Y(g(s)).toFixed(1);
+  S.append(svgEl("path", { d, fill: "none", stroke: "#d9622b", "stroke-width": 3 }));
+  S.append(svgEl("line", { x1: 50, y1: 230, x2: 625, y2: 230, stroke: "#c9bfa8" }));
+  [[9.14, 0], [2.87, 122000]].forEach(([l, s]) => { S.append(svgEl("circle", { cx: X(s), cy: Y(l), r: 6, fill: "#1f4d3a" })); const t = svgEl("text", { x: X(s) + (s ? -8 : 10), y: Y(l) - 10, "text-anchor": s ? "end" : "start", "font-size": 13, "font-weight": 700, fill: "#1f4d3a" }); t.textContent = `${l} (real)`; S.append(t); });
+  const lab = svgEl("text", { x: 50, y: 250, "font-size": 11, fill: "#7c887f" }); lab.textContent = "step 0"; S.append(lab);
+  const lab2 = svgEl("text", { x: 620, y: 250, "text-anchor": "end", "font-size": 11, fill: "#7c887f" }); lab2.textContent = "step 122,000"; S.append(lab2);
+})();
+</script>
+</body></html>

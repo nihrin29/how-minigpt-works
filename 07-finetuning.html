@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tuning and loss masking · MiniGPT Explained</title><link rel="stylesheet" href="css/style.css"></head>
+<body><main>
+
+<div class="kicker">Part 2 · Chapter 7</div>
+<h1>Fine-tuning and loss masking</h1>
+<p class="lead">After pretraining, my GPT could continue any text, but it didn't know how to <b>answer questions</b>. Fine-tuning means training the same model a little more, on a smaller, focused dataset, so it learns a new behaviour without forgetting what it already knows.</p>
+
+<h2>1. Pretraining vs fine-tuning</h2>
+<table>
+  <tr><th></th><th>Pretraining</th><th>Fine-tuning</th></tr>
+  <tr><td>Data</td><td>2.25 B tokens of general text</td><td>~21,000 pet Q&A pairs</td></tr>
+  <tr><td>Starts from</td><td>random weights</td><td>the pretrained model (<code>--init_from</code>)</td></tr>
+  <tr><td>Learning rate</td><td>6e-4</td><td><b>1e-4</b> (smaller)</td></tr>
+  <tr><td>Steps</td><td>122,000</td><td>700 (pets) · 1,100 (RAG)</td></tr>
+  <tr><td>Dropout</td><td>0</td><td>0.1</td></tr>
+  <tr><td>Learns</td><td>language and general knowledge</td><td>a task and a format</td></tr>
+</table>
+<div class="term"><b>Why a smaller learning rate?</b> Big updates on a small dataset would overwrite what pretraining built up (called <b>catastrophic forgetting</b>). Small steps adjust the model gently.</div>
+<div class="term"><b>Why dropout 0.1 now?</b> The fine-tuning data is small and seen several times (several passes), so there's a real risk of memorising it. Dropout makes that harder.</div>
+
+<h2>2. Step 1: the pet Q&A fine-tune</h2>
+<p><code>make_pets_data.py</code> built <b>20,941</b> question-answer pairs from three open datasets:</p>
+<table>
+  <tr><th>Source</th><th class="num">Pairs</th><th>What</th></tr>
+  <tr><td>Big Red Bark Chat (Cornell, MIT licence)</td><td class="num">11,810</td><td>real dog-owner questions with vet-assistant answers</td></tr>
+  <tr><td>Pets Stack Exchange (CC BY-SA)</td><td class="num">6,131</td><td>community questions with the best answer</td></tr>
+  <tr><td>Dolly (Databricks)</td><td class="num">3,000</td><td>general instruction examples, to keep general answering skills</td></tr>
+</table>
+<p>Each pair became one text: <code>Question: … \nAnswer: … &lt;|endoftext|&gt;</code>. The model was trained on these with the same next-token loss (700 steps, lr 1e-4). Validation loss went <b>2.96 → 2.40</b>.</p>
+<div class="warn"><b>The problem:</b> it learned to <i>sound</i> like a vet assistant, but it made facts up. Asked "Can my dog eat chocolate?", it answered: <i>"Yes, dogs can eat chocolate! This is actually a pretty common behavior…"</i>. That's dangerous and wrong. A 98.6 M-parameter model is simply too small to store medical facts reliably. This is what led to <a href="08-rag.html">RAG</a>.</div>
+
+<h2>3. Loss masking: learn only from the answers</h2>
+<p>In normal training, every token counts in the loss, including the question. But we don't want the model to learn to <i>write questions</i>; we want it to learn to <i>answer</i>. <b>Loss masking</b> (part of SFT, Supervised Fine-Tuning) keeps the question as input (the model reads it) but <b>ignores it in the loss</b>. Only the answer tokens (and the final <code>&lt;|endoftext|&gt;</code>, so it learns to stop) count.</p>
+<div class="widget">
+  <div class="wtitle">Which tokens count in the loss?</div>
+  <div class="whint">Toggle between normal training and loss masking. Green tokens count in the loss; grey ones are only read.</div>
+  <div class="controls"><button class="btn" id="m-on">Loss masking (SFT)</button><button class="btn ghost" id="m-off">Train on everything</button></div>
+  <div id="mask-view" style="display:flex;flex-wrap:wrap;gap:5px;margin-top:10px"></div>
+  <div class="out" id="mask-out"></div>
+</div>
+<p>In code, it works with a special number: <b>−100</b>. PyTorch's <code>cross_entropy</code> automatically skips every target equal to −100.</p>
+<div class="file">prepare_sft.py · building the masked examples</div>
+<pre class="code">T = args.block_size + 1                       # +1 because targets are the inputs shifted by one
+cut = ex.index("Answer:") + len("Answer:")
+prompt_ids = tok.encode(ex[:cut])             # Context + Question + "Answer:"
+answer_ids = tok.encode(ex[cut:]) + [tok.eot_id]
+ids = prompt_ids + answer_ids
+row = np.full(T, tok.eot_id, dtype=np.uint16)   # pad with &lt;|endoftext|&gt;
+row[:len(ids)] = ids
+mask = np.zeros(T, dtype=np.uint8)
+mask[len(prompt_ids):len(ids)] = 1             # learn only the answer (and the stop token)
+n = int(0.95 * len(rows))                      # 95% train, 5% validation</pre>
+<ul class="explain">
+  <li><code>T = 257</code><span>One example per row: 256 inputs + 1 extra so the target can be shifted by one.</span></li>
+  <li><code>cut = … "Answer:"</code><span>Split each example into the prompt (everything up to "Answer:") and the answer.</span></li>
+  <li><code>+ [tok.eot_id]</code><span>Every answer ends with &lt;|endoftext|&gt;, so the model learns to stop after one answer.</span></li>
+  <li><code>np.full(T, eot)</code><span>Pad short examples to 257 tokens with the end token.</span></li>
+  <li><code>mask[...] = 1</code><span>1 only on the answer and its stop token; 0 on the prompt and padding.</span></li>
+  <li><code>0.95</code><span>95% of examples for training, 5% for validation.</span></li>
+</ul>
+<div class="file">train.py · get_batch with --sft</div>
+<pre class="code">rows, masks = sft_data[split]
+ix = np.random.randint(0, len(rows), args.batch_size)          # random examples
+x = torch.from_numpy(rows[ix, :-1].astype(np.int64))
+y = torch.from_numpy(rows[ix, 1:].astype(np.int64))
+y[torch.from_numpy(masks[ix, 1:] == 0)] = -100                 # -100 = "ignore this position" in the loss</pre>
+<ul class="explain">
+  <li><code>rows[ix, :-1]</code><span>The input: tokens 0–255 of each chosen example.</span></li>
+  <li><code>rows[ix, 1:]</code><span>The target: shifted by one, as always.</span></li>
+  <li><code>y[mask == 0] = -100</code><span>Every question or padding position gets −100, so it's ignored by the loss. Only answer tokens teach the model.</span></li>
+</ul>
+<div class="mine">I used loss masking (<code>--sft</code>) for all the <b>RAG fine-tunes</b>, where the input is long (3 context sentences + a question) and the answer is short. Without masking, most of the loss would come from re-reading the context, and the model would learn the answering skill much more slowly.</div>
+
+<h2>4. The fine-tuning commands</h2>
+<pre class="code"># pet Q&A fine-tune (all tokens count)
+python train.py --data /tmp/data/pets --out out/pets --init_from out/general/last.pt \
+  --batch_size 64 --dropout 0.1 --lr 1e-4 --warmup 50 --max_iters 700 \
+  --eval_interval 50 --eval_iters 20 --grad_clip 1.0 --weight_decay 0.1 --beta2 0.95 --amp
+
+# RAG fine-tune (answers only: --sft)
+python train.py --data /tmp/data/rag --out out/rag --init_from out/pets/ckpt.pt --sft \
+  --batch_size 64 --dropout 0.1 --lr 1e-4 --warmup 50 --max_iters 1100 \
+  --eval_interval 100 --eval_iters 20 --grad_clip 1.0 --weight_decay 0.1 --beta2 0.95 --amp</pre>
+<ul>
+  <li><code>--init_from</code>: start from a trained model instead of random weights. The tokenizer must be the same, which <code>train.py</code> checks with an <code>assert</code>.</li>
+  <li>The chain: <b>base model → pet fine-tune → RAG fine-tune (v1…v4) → GRPO</b>. Each step starts from the previous one.</li>
+</ul>
+
+<div class="viva">
+  <div class="q">What is fine-tuning?</div>Continuing to train a pretrained model on a smaller, task-specific dataset, with a lower learning rate, so it learns a new behaviour while keeping its general knowledge.
+  <div class="q">What is SFT / loss masking?</div>Supervised fine-tuning where the loss is computed only on the answer tokens. The question positions get target −100, which cross-entropy ignores.
+  <div class="q">Why did the pet fine-tune make things up?</div>A 98.6 M model can't reliably store facts; fine-tuning taught the style of answers, not correct knowledge. So I added RAG: the facts come from checked sources at answer time.
+  <div class="q">What is catastrophic forgetting?</div>When training on new data overwrites old knowledge. A small learning rate and few steps reduce it.
+</div>
+
+</main>
+<script src="js/common.js"></script>
+<script>
+const ex = [["Question:", 0], [" Can", 0], [" my", 0], [" dog", 0], [" eat", 0], [" grapes", 0], ["?", 0], ["\\n", 0], ["Answer:", 0],
+  [" Grapes", 1], [" and", 1], [" raisins", 1], [" can", 1], [" cause", 1], [" kidney", 1], [" failure", 1], [" in", 1], [" dogs", 1], [".", 1], ["<|endoftext|>", 1], ["(pad)", 0], ["(pad)", 0]];
+function showMask(on) {
+  document.getElementById("m-on").className = "btn" + (on ? "" : " ghost");
+  document.getElementById("m-off").className = "btn" + (on ? " ghost" : "");
+  document.getElementById("mask-view").innerHTML = ex.map(([t, a]) => {
+    const counts = on ? a : t !== "(pad)";
+    return `<span class="pill" style="background:${counts ? "#2d6a4f" : "#ece7da"};color:${counts ? "#fff" : "#7c887f"}">${t.replace(/</g, "&lt;")}</span>`;
+  }).join("");
+  const n = ex.filter(([t, a]) => (on ? a : t !== "(pad)")).length;
+  document.getElementById("mask-out").textContent = on
+    ? `${n} of ${ex.length} positions count. The question and padding have target −100, so the loss only measures how well the model writes the ANSWER (and stops with <|endoftext|>).`
+    : `${n} of ${ex.length} positions count, including the question. The model would also be learning to write questions, which isn't the goal.`;
+}
+document.getElementById("m-on").onclick = () => showMask(true);
+document.getElementById("m-off").onclick = () => showMask(false);
+showMask(true);
+</script>
+</body></html>

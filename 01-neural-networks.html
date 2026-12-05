@@ -36,6 +36,34 @@
 
 <h2>3. Activation functions: ReLU and GELU</h2>
 <p>Without an activation, stacking layers would be pointless: many straight-line (linear) steps in a row are still just one straight line. The activation adds a <b>bend</b> (non-linearity), and bends are what let a network learn complicated patterns.</p>
+
+<h3>Why the bend is needed</h3>
+<p>A linear layer can only do two things to a number: <b>multiply</b> it and <b>add</b> to it. The trouble is that doing that twice is still just one multiply and one add. Say layer 1 computes <code>y = 2x + 1</code> and layer 2 computes <code>z = 3y − 2</code>. Put one inside the other:</p>
+<p style="text-align:center;font:18px var(--mono)">z = 3(2x + 1) − 2 = <b>6x + 1</b></p>
+<p>Two layers, and the result is a single straight line that <b>one</b> layer could have made by itself. Add a hundred more linear layers and it's still one straight line, just with different numbers. All that depth would be wasted.</p>
+<p>Now put a ReLU between them: <code>z = 3 · ReLU(2x + 1) − 2</code>. For x below −0.5, ReLU outputs 0, so z stays flat at −2. Above −0.5 it rises with slope 6. The line now has a <b>corner</b>, and no single linear layer can make a corner. Each neuron with an activation adds a corner somewhere, and with enough corners you can trace any shape.</p>
+<div class="widget">
+  <div class="wtitle">Stack layers and watch the shape</div>
+  <div class="whint">This network has one input, hidden layers of 3 neurons, and one output. The plot shows the output for every input x. Add layers and switch the activation on and off.</div>
+  <div class="controls">
+    <label>hidden layers <input type="range" id="st-n" min="1" max="6" step="1" value="1"><b id="st-nv"></b></label>
+    <label>activation between layers <select id="st-act"><option>none</option><option selected>ReLU</option></select></label>
+  </div>
+  <svg id="st" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="st-out"></div>
+</div>
+<p>One more way to see it: let's ask a network to fit a wavy curve. A ReLU neuron <code>c · ReLU(x − k)</code> is flat until <code>x = k</code> and then rises (or falls), so adding it to the output creates <b>one bend at k</b>. More neurons means more bends, and the fit hugs the curve tighter. Without activations, no matter how many neurons or layers, the best you can do is the straight grey line.</p>
+<div class="widget">
+  <div class="wtitle">Fitting a curve, one bend at a time</div>
+  <div class="whint">Dots: the data we want to fit. Green line: the best fit using that many ReLU neurons (each orange dot is one neuron's bend). Grey dashed line: the best any purely linear network can do. Press Animate to add neurons one by one.</div>
+  <div class="controls">
+    <label>ReLU neurons <input type="range" id="fit-n" min="0" max="10" step="1" value="0"><b id="fit-nv"></b></label>
+    <button class="btn" id="fit-play">Animate 0 → 10</button>
+  </div>
+  <svg id="fit" viewBox="0 0 640 260" width="100%" style="max-width:640px"></svg>
+  <div class="out" id="fit-out"></div>
+</div>
+<div class="mine">In my GPT the bend lives in the feed-forward part of every block: <code>Linear(768 → 3072)</code>, then <b>GELU</b>, then <code>Linear(3072 → 768)</code>. Without that GELU, the two big layers would collapse into one 768 → 768 matrix. The 3072-wide "thinking" space would be pointless, and the only bends left in the whole model would be the softmax in attention and LayerNorm.</div>
 <div class="term"><b>ReLU</b> (Rectified Linear Unit): <code>max(0, x)</code>. Negative numbers become exactly 0, positive numbers pass unchanged. Simple and fast. Karpathy's "Let's build GPT" video uses it.</div>
 <div class="term"><b>GELU</b> (Gaussian Error Linear Unit): <code>x · Φ(x)</code>, where Φ is the bell-curve's cumulative probability. It looks like ReLU but is <b>smooth</b>: small negative values are not cut to exactly 0, they shrink gently. GPT-2 uses it, and so does my model (the <code>--gelu</code> flag). Smooth curves give smoother gradients, which tends to train a little better.</div>
 <div class="widget">
@@ -148,6 +176,127 @@ scaler.step(optimizer)                  # 4. update the numbers</pre>
 // ---------- activation functions ----------
 const relu = (x) => Math.max(0, x);
 const gelu = (x) => 0.5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x ** 3)));
+
+// ---------- small helpers for the plots below ----------
+const tween = (from, to, onFrame, ms = 450) => {          // smoothly morph one list of numbers into another
+  const t0 = performance.now();
+  const tick = (now) => {
+    const p = Math.min(1, (now - t0) / ms), e = p * (2 - p);
+    onFrame(to.map((v, i) => (from ? from[i] + (v - from[i]) * e : v)));
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+};
+
+// ---------- stacking layers: linear vs ReLU ----------
+(function () {
+  let seed = 21;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed / 2147483647) * 2 - 1; };   // fixed "random" weights
+  const layers = [];
+  for (let l = 0; l < 6; l++) {
+    const inp = l === 0 ? 1 : 3;
+    layers.push({ W: [0, 1, 2].map(() => Array.from({ length: inp }, () => rnd() * 1.6)), b: [0, 1, 2].map(() => rnd() * 1.2) });
+  }
+  const outW = [1.0, -1.2, 0.9];
+  const net = (x, n, act) => {
+    let h = [x];
+    for (let l = 0; l < n; l++) {
+      h = layers[l].W.map((row, j) => row.reduce((s, w, i) => s + w * h[i], layers[l].b[j]));
+      if (act) h = h.map((v) => Math.max(0, v));
+    }
+    return h.reduce((s, v, j) => s + v * outW[j], 0);
+  };
+  const S = document.getElementById("st"), xs = [];
+  for (let x = -3; x <= 3.0001; x += 0.025) xs.push(x);
+  const X = (x) => 320 + x * 95;
+  S.append(svgEl("line", { x1: 30, y1: 130, x2: 610, y2: 130, stroke: "#c9bfa8" }));
+  S.append(svgEl("line", { x1: 320, y1: 10, x2: 320, y2: 250, stroke: "#c9bfa8" }));
+  const lab = svgEl("text", { x: 36, y: 22, "font-size": 13, fill: "#4d5a52" }); lab.textContent = "network output ↑     x-axis: the input x (−3 to 3)"; S.append(lab);
+  const path = svgEl("path", { fill: "none", stroke: "#1f4d3a", "stroke-width": 3 }); S.append(path);
+  let prev = null;
+  function draw() {
+    const n = +document.getElementById("st-n").value, act = document.getElementById("st-act").value === "ReLU";
+    document.getElementById("st-nv").textContent = n;
+    const ys = xs.map((x) => net(x, n, act));
+    const m = Math.max(...ys.map(Math.abs), 0.5), scale = 105 / m;   // fit the curve in the box
+    const target = ys.map((y) => 130 - y * scale);
+    tween(prev, target, (cur) => { path.setAttribute("d", cur.map((y, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + y.toFixed(1)).join("")); });
+    prev = target;
+    const params = layers.slice(0, n).reduce((s, L) => s + L.W.length * L.W[0].length + 3, 0) + 3;
+    if (!act) {
+      const b = net(0, n, false), a = net(1, n, false) - b;
+      document.getElementById("st-out").textContent =
+        `${n} linear layer${n > 1 ? "s" : ""} (${params} numbers to learn), but the whole network is just:\noutput = ${a.toFixed(3)} · x ${b >= 0 ? "+" : "−"} ${Math.abs(b).toFixed(3)}\nA straight line. One layer with 2 numbers could do exactly the same.`;
+    } else {
+      let bends = 0;
+      let last = -5;   // a corner between two samples changes the slope twice in a row, so count it once
+      for (let i = 2; i < ys.length; i++) { const s1 = ys[i - 1] - ys[i - 2], s2 = ys[i] - ys[i - 1]; if (Math.abs(s2 - s1) > 1e-6) { if (i - last > 1) bends++; last = i; } }
+      document.getElementById("st-out").textContent =
+        `${n} layer${n > 1 ? "s" : ""} with ReLU (${params} numbers to learn): the output bends in ${bends} place${bends === 1 ? "" : "s"}.\n` +
+        `Every extra layer can fold the shape again. Switch to "none" and it flattens back into a straight line.`;
+    }
+  }
+  ["st-n", "st-act"].forEach((k) => document.getElementById(k).addEventListener("input", draw));
+  draw();
+})();
+
+// ---------- fitting a curve with ReLU neurons ----------
+(function () {
+  const target = (x) => Math.sin(1.7 * x) + 0.35 * x;
+  const data = []; for (let i = 0; i <= 30; i++) { const x = -3 + i * 0.2; data.push([x, target(x)]); }
+  // least squares: solve (AᵀA) c = Aᵀy with a tiny Gaussian elimination
+  const solve = (M, v) => {
+    const n = v.length, A = M.map((r, i) => [...r, v[i]]);
+    for (let c = 0; c < n; c++) {
+      let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]];
+      for (let r = 0; r < n; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k <= n; k++) A[r][k] -= f * A[c][k]; }
+    }
+    return A.map((r, i) => r[n] / r[i]);
+  };
+  const fit = (n) => {
+    const knots = Array.from({ length: n }, (_, i) => -3 + (6 * (i + 1)) / (n + 1));   // where each neuron bends
+    const feats = (x) => [1, x, ...knots.map((k) => Math.max(0, x - k))];
+    const A = data.map(([x]) => feats(x)), y = data.map((d) => d[1]);
+    const m = A[0].length;
+    const AtA = Array.from({ length: m }, (_, i) => Array.from({ length: m }, (_, j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
+    const Aty = Array.from({ length: m }, (_, i) => A.reduce((s, r, k) => s + r[i] * y[k], 0));
+    const c = solve(AtA, Aty);
+    const f = (x) => feats(x).reduce((s, v, i) => s + v * c[i], 0);
+    const mse = data.reduce((s, [x, t]) => s + (f(x) - t) ** 2, 0) / data.length;
+    return { f, knots, mse };
+  };
+  const S = document.getElementById("fit");
+  const X = (x) => 320 + x * 95, Y = (y) => 130 - y * 48;
+  S.append(svgEl("line", { x1: 30, y1: Y(0), x2: 610, y2: Y(0), stroke: "#c9bfa8" }));
+  const lin = fit(0);
+  S.append(svgEl("line", { x1: X(-3), y1: Y(lin.f(-3)), x2: X(3), y2: Y(lin.f(3)), stroke: "#9aa39d", "stroke-width": 2.5, "stroke-dasharray": "7 5" }));
+  data.forEach(([x, y]) => S.append(svgEl("circle", { cx: X(x), cy: Y(y), r: 4, fill: "#2f6db5", opacity: 0.75 })));
+  const path = svgEl("path", { fill: "none", stroke: "#1f4d3a", "stroke-width": 3 }); S.append(path);
+  const kg = svgEl("g"); S.append(kg);
+  const xs = []; for (let x = -3; x <= 3.0001; x += 0.02) xs.push(x);
+  let prev = null, timer = null;
+  function draw() {
+    const n = +document.getElementById("fit-n").value;
+    document.getElementById("fit-nv").textContent = n;
+    const r = fit(n);
+    const ys = xs.map((x) => Y(r.f(x)));
+    tween(prev, ys, (cur) => path.setAttribute("d", cur.map((y, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + y.toFixed(1)).join("")));
+    prev = ys;
+    kg.innerHTML = "";
+    r.knots.forEach((k) => kg.append(svgEl("circle", { cx: X(k), cy: Y(r.f(k)), r: 5.5, fill: "#d9622b", stroke: "#fff", "stroke-width": 1.5 })));
+    document.getElementById("fit-out").textContent =
+      `${n} ReLU neuron${n === 1 ? "" : "s"} → ${n} bend${n === 1 ? "" : "s"}.   Error (mean squared): ${r.mse.toFixed(4)}\n` +
+      `Best purely linear network (any number of layers): error ${lin.mse.toFixed(4)}` +
+      (n === 0 ? "\nWith 0 neurons the green line IS the straight line: no bends possible." : n >= 8 ? "\nAlmost a perfect fit. This is the idea behind \"neural networks can approximate any function\"." : "");
+  }
+  document.getElementById("fit-n").addEventListener("input", () => { clearInterval(timer); draw(); });
+  document.getElementById("fit-play").onclick = () => {
+    clearInterval(timer); const sl = document.getElementById("fit-n"); sl.value = 0; draw();
+    timer = setInterval(() => { if (+sl.value >= 10) return clearInterval(timer); sl.value = +sl.value + 1; draw(); }, 800);
+  };
+  draw();
+})();
 
 // ---------- neuron playground ----------
 const ids = ["x1", "x2", "w1", "w2", "b"];

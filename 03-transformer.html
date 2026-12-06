@@ -20,6 +20,17 @@
 </table>
 <div class="mine">GPT-2 Small has 768 width and 12 heads too, but 12 layers and 50,257 tokens (124 M parameters). Mine has one more layer, a much smaller vocabulary (8,192) and a shorter window (256 instead of 1,024), giving <b>98.6 M</b> parameters. These sizes fitted a free Kaggle T4 GPU.</div>
 
+<h3>The words you need for this chapter</h3>
+<p>The same few words come up again and again on this page. Here is what each one means, with my model's real numbers.</p>
+<div class="term"><b>Layer</b>: one step of calculation that takes numbers in and gives numbers out, like one <code>nn.Linear</code> (a matrix multiplication), one LayerNorm or one attention step. A network is layers stacked one after another, and the output of one is the input of the next. People also say "a 13-layer model", and then they mean 13 <b>blocks</b> (next term), because each block is a bundle of smaller layers.</div>
+<div class="term"><b>Block</b> (Transformer block): the repeating unit of a Transformer. Each of my blocks contains the same layers in the same order: LayerNorm → attention → add back, then LayerNorm → feed-forward → add back. My model stacks <b>13</b> of them (<code>n_layer = 13</code>). They all have the same shape, but each one learned different numbers, so each does a different job: early blocks pick up simple patterns like word pieces and grammar, later ones combine them into meaning.</div>
+<div class="term"><b>Head</b> (attention head): one independent attention calculation inside a block. Attention lets each word look back at the earlier words and decide which ones matter. One head can only learn one way of looking, so a block runs <b>12 heads side by side</b>, each with its own small piece of 64 numbers (12 × 64 = 768). One head might learn to link a pronoun to its noun ("the dog … <i>it</i>"), another might watch the word just before. Their results are then joined back together.</div>
+<div class="analogy">Twelve people reading the same sentence, each with a different highlighter: one marks names, one marks verbs, one marks what "it" refers to. Then they put their notes together. Those twelve readers are the twelve heads.</div>
+<div class="term"><b>Width</b> (<code>n_embd</code> = 768, also called the embedding size or hidden size): how many numbers describe each token while it travels through the model. Every token becomes a list of 768 numbers right at the start and keeps that size through all 13 blocks. Wider means more room to store meaning, but more parameters and more compute.</div>
+<div class="term"><b>Context window</b> (<code>block_size</code> = 256): the most tokens the model can look at in one go. Anything earlier than 256 tokens back is simply not visible to it. In attention, every one of the 256 positions can look at all the positions before it.</div>
+<div class="term"><b>Batch</b> (batch size = 64): how many separate text chunks go through the model together in one training step. Each chunk is 256 tokens long, so one step handles 64 × 256 = 16,384 tokens. The chunks don't see each other; they're just processed in parallel to use the GPU well, and their losses are averaged into one update. <a href="01-neural-networks.html">More on batches and epochs in chapter 1 →</a></div>
+<div class="term"><b>The shape (B, T, C)</b>: you'll see this everywhere below. It's the size of the data inside the model: <b>B</b> = batch (64 chunks), <b>T</b> = time, meaning positions in the context window (256), <b>C</b> = channels, meaning the width (768). So the data flowing through every block is 64 × 256 × 768 numbers.</div>
+
 <h2>2. The whole model at a glance</h2>
 <p>Click each part of the diagram to see what it does and the shape of the data there. (B = 64 sequences, T = 256 positions, C = 768 numbers.)</p>
 <div class="widget">
@@ -30,6 +41,7 @@
     <div id="arch-info" class="box" style="margin:0"></div>
   </div>
 </div>
+
 
 <h2>3. Embeddings: "what" and "where"</h2>
 <p>The model can't work with an ID like 3852 directly. The <b>token embedding table</b> is a big table with one row of 768 learned numbers per token (8,192 rows). Looking up a token = taking its row. Tokens with similar meanings end up with similar rows during training.</p>

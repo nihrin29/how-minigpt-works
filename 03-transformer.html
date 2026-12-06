@@ -42,6 +42,29 @@
   </div>
 </div>
 
+<h3>The whole model in 3D</h3>
+<p>The same model as one big picture. Every slab is the data at that point: <b>left to right</b> is the context window (positions), <b>front to back</b> is the width (768 numbers), and <b>going up</b> are the 13 blocks. Use the buttons to light up each part, open a block to see its 12 heads and the 4× wider feed-forward, or run a forward pass and watch the data climb through the model.</p>
+<div class="widget">
+  <div class="wtitle">My GPT in 3D</div>
+  <div class="whint">Drag to rotate. Click a block to open it. Sizes are drawn for readability, not exactly to scale (the labels give the real numbers).</div>
+  <div class="controls">
+    <button class="btn m3d-mode" data-m="overview">Overview</button>
+    <button class="btn ghost m3d-mode" data-m="blocks">13 blocks</button>
+    <button class="btn ghost m3d-mode" data-m="heads">12 heads</button>
+    <button class="btn ghost m3d-mode" data-m="width">Width 768</button>
+    <button class="btn ghost m3d-mode" data-m="context">Context 256</button>
+    <button class="btn ghost m3d-mode" data-m="ff">Feed-forward 3,072</button>
+    <button class="btn ghost m3d-mode" data-m="residual">Residual stream</button>
+  </div>
+  <div class="controls">
+    <button class="btn" id="m3d-run">▶ Run a forward pass</button>
+    <label>open block <select id="m3d-open"><option value="-1">none</option><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option><option value="5">6</option><option value="6">7</option><option value="7">8</option><option value="8">9</option><option value="9">10</option><option value="10">11</option><option value="11">12</option><option value="12">13</option></select></label>
+    <label>zoom <input type="range" id="m3d-zoom" min="0.6" max="2.4" step="0.05" value="1"></label>
+    <button class="btn ghost" id="m3d-reset">Reset view</button>
+  </div>
+  <canvas id="m3d" style="width:100%;display:block;border-radius:12px;background:#fbf8f1;border:1px solid var(--line);cursor:grab;touch-action:none"></canvas>
+  <div class="box" id="m3d-info" style="margin-top:12px"></div>
+</div>
 
 <h2>3. Embeddings: "what" and "where"</h2>
 <p>The model can't work with an ID like 3852 directly. The <b>token embedding table</b> is a big table with one row of 768 learned numbers per token (8,192 rows). Looking up a token = taking its row. Tokens with similar meanings end up with similar rows during training.</p>
@@ -147,6 +170,7 @@ if module.bias is not None:
 
 </main>
 <script src="js/common.js"></script>
+<script src="js/model3d.js?v=7"></script>
 <style>@media (max-width:900px){.arch-grid{grid-template-columns:1fr !important}}</style>
 <script>
 // ---------- architecture diagram ----------

@@ -66,6 +66,62 @@
   <div class="box" id="m3d-info" style="margin-top:12px"></div>
 </div>
 
+<h3>The whole forward pass, step by step, with every number</h3>
+<p>My real model has 98.6 million numbers, far too many to show. So I trained a <b>tiny copy</b> of it with the <i>same code</i>: 4 numbers per token instead of 768, 2 heads instead of 12, 1 block instead of 13. Every step below is calculated live from that tiny model's real trained weights, and the green box beside each step gives the same step's sizes in my real GPT. Press play, or click a step. In matrix steps, the highlighted number changes every 1.5 seconds, so you can watch each number being calculated.</p>
+<style>
+  .gv-rail { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; }
+  .gv-stop { font: 600 12px var(--sans); border: 1px solid var(--line); background: #fffdf8; color: var(--ink-2); border-radius: 8px; padding: 5px 8px; cursor: pointer; }
+  .gv-stop.blk { background: #e4efe8; }
+  .gv-stop.done { opacity: .6; }
+  .gv-stop.on { background: var(--orange); border-color: var(--orange); color: #fff; opacity: 1; }
+  .gv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+  .gv-op { font: 700 16px var(--mono); color: var(--green); }
+  .gv-m table { border-collapse: separate; border-spacing: 2px; margin: 0; width: auto; }
+  .gv-m td, .gv-m th { font: 12.5px var(--mono); padding: 4px 6px; text-align: center; border-radius: 4px; border: none; background: none; }
+  .gv-m td.hi { outline: 2.5px solid #c2410c; font-weight: 700; }
+  .gv-m td.dim { opacity: .45; }
+  .gv-m th { color: var(--ink-3); font-weight: 600; }
+  .gv-m th.rl { text-align: right; }
+  .gv-m th.hc { color: #c2410c; }
+  .gv-mt { font: 600 12.5px var(--sans); color: var(--green); margin-bottom: 3px; }
+  .gv-mn { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; }
+  .gv-calc { font: 14px/1.7 var(--mono); background: var(--code-bg); border-radius: 10px; padding: 10px 14px; margin: 10px 0; overflow-x: auto; }
+  .gv-calcbig { font: 20px var(--mono); text-align: center; margin: 18px 0; }
+  .gv-toks { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .gv-toks span { display: flex; flex-direction: column; align-items: center; background: #fffdf8; border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; }
+  .gv-toks b { font: 600 17px var(--mono); }
+  .gv-toks small { color: var(--ink-3); }
+  .gv-cmp { width: auto; }
+  .gv-two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 700px) { .gv-two { grid-template-columns: 1fr; } }
+  .gv-bar { display: grid; grid-template-columns: 70px 1fr 56px; gap: 8px; align-items: center; margin: 3px 0; font-size: 13px; }
+  .gv-bl { font: 600 12.5px var(--mono); text-align: right; }
+  .gv-bt { background: #ece6d8; border-radius: 5px; height: 14px; overflow: hidden; }
+  .gv-bt span { display: block; height: 100%; border-radius: 5px; transition: width .5s; }
+  .gv-bv { font: 12px var(--mono); color: var(--ink-2); }
+  .gv-sent { font: 22px Georgia, serif; margin: 14px 0 4px; }
+  .gv-sent span { background: var(--orange); color: #fff; border-radius: 6px; padding: 0 8px; }
+  #gv-text { min-height: 70px; }
+</style>
+<div class="widget" id="gv">
+  <div class="wtitle">A tiny GPT, every number shown</div>
+  <div class="whint">Blue = positive, orange = negative; darker = bigger. The outlined cell is the one being calculated in the grey box.</div>
+  <div class="controls">
+    <button class="btn" id="gv-play">▶ Play</button>
+    <button class="btn ghost" id="gv-prev">◀ Back</button>
+    <button class="btn ghost" id="gv-next">Next ▶</button>
+    <label>sentence <select id="gv-sent"></select></label>
+    <label>seconds per step <select id="gv-speed"><option>8</option><option selected>12</option><option>18</option></select></label>
+  </div>
+  <div class="gv-rail" id="gv-rail"></div>
+  <div class="box" style="margin:6px 0 0">
+    <div id="gv-text"></div>
+    <div id="gv-vis"></div>
+    <div class="gv-calc" id="gv-calc"></div>
+  </div>
+  <div class="mine" id="gv-mine" style="margin-top:10px"></div>
+</div>
+
 <h3>Live demo: follow one sentence through my model</h3>
 <p>The 3D picture shows the <i>shape</i> of the model. This demo shows what actually <i>happens</i> to real words. I ran these sentences through my real trained model and recorded every step: the 256-slot window, the token IDs, the embedding, and then for each of the 13 blocks <b>where the last word looks</b> (attention) and <b>what the model would guess if it stopped there</b>. Press play and watch the answer appear.</p>
 <style>
@@ -221,6 +277,8 @@ if module.bias is not None:
 </main>
 <script src="js/common.js"></script>
 <script src="js/model3d.js?v=12"></script>
+<script src="js/tiny-gpt-data.js?v=1"></script>
+<script src="js/gpt-video.js?v=1"></script>
 <script src="js/trace-data.js?v=1"></script>
 <script src="js/trace-demo.js?v=4"></script>
 <style>@media (max-width:900px){.arch-grid{grid-template-columns:1fr !important}}</style>

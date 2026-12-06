@@ -66,6 +66,56 @@
   <div class="box" id="m3d-info" style="margin-top:12px"></div>
 </div>
 
+<h3>Live demo: follow one sentence through my model</h3>
+<p>The 3D picture shows the <i>shape</i> of the model. This demo shows what actually <i>happens</i> to real words. I ran these sentences through my real trained model and recorded every step: the 256-slot window, the token IDs, the embedding, and then for each of the 13 blocks <b>where the last word looks</b> (attention) and <b>what the model would guess if it stopped there</b>. Press play and watch the answer appear.</p>
+<style>
+  .td-rail { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; }
+  .td-stop { font: 600 12.5px var(--sans); border: 1px solid var(--line); background: #fffdf8; color: var(--ink-2); border-radius: 8px; padding: 6px 9px; cursor: pointer; }
+  .td-stop.blk { min-width: 30px; background: #e4efe8; }
+  .td-stop.done { background: #cfe3d6; color: var(--green); }
+  .td-stop.on { background: var(--orange); border-color: var(--orange); color: #fff; }
+  .td-stage { min-height: 300px; }
+  .td-grid { display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; margin: 10px 0; }
+  .td-grid span { aspect-ratio: 2.6; background: #ece6d8; border-radius: 3px; font: 600 10px var(--mono); overflow: hidden; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .td-grid span.on { background: var(--orange); color: #fff; }
+  .td-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .td-chip { display: flex; flex-direction: column; align-items: center; background: #fffdf8; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+  .td-chip b { font: 600 15px var(--mono); }
+  .td-chip small { color: var(--ink-3); font-size: 11.5px; }
+  .td-chip.on { background: var(--orange); border-color: var(--orange); color: #fff; }
+  .td-chip.on small { color: #fff; }
+  .td-emb { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; font-size: 14px; margin: 10px 0; }
+  .td-nums { display: flex; flex-wrap: wrap; gap: 3px; }
+  .td-nums span { font: 12px var(--mono); color: #fff; padding: 3px 5px; border-radius: 5px; }
+  .td-nums .td-more { background: none; color: var(--ink-3); }
+  .td-two { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  @media (max-width: 760px) { .td-two { grid-template-columns: 1fr; } }
+  .td-sub { font: 600 13.5px var(--sans); color: var(--green); margin-bottom: 6px; }
+  .td-bar { display: grid; grid-template-columns: 110px 1fr 52px; gap: 8px; align-items: center; margin: 5px 0; font-size: 14px; }
+  .td-w { font: 600 13.5px var(--mono); text-align: right; overflow: hidden; }
+  .td-track { background: #ece6d8; border-radius: 6px; height: 16px; overflow: hidden; }
+  .td-track span { display: block; height: 100%; border-radius: 6px; transition: width .5s; }
+  .td-v { font: 12.5px var(--mono); color: var(--ink-2); }
+  .td-note { font-size: 14.5px; color: var(--ink-2); }
+  .td-flag { background: #fdecc8; border-radius: 6px; padding: 2px 6px; }
+  .td-sentence { font: 20px var(--serif, Georgia); margin: 16px 0 6px; }
+  .td-next { background: var(--orange); color: #fff; border-radius: 6px; padding: 0 6px; margin-left: 2px; }
+</style>
+<div class="widget" id="td">
+  <div class="wtitle">Live: one sentence, 13 blocks</div>
+  <div class="whint">Real numbers from my trained model (out/general/ckpt.pt). ␣ = a space. Click any stop on the rail to jump there.</div>
+  <div class="controls" id="td-pick"></div>
+  <div class="controls">
+    <button class="btn" id="td-play">▶ Play</button>
+    <button class="btn ghost" id="td-prev">◀ Back</button>
+    <button class="btn ghost" id="td-next">Next ▶</button>
+    <label id="td-head-wrap">attention <select id="td-head"></select></label>
+  </div>
+  <div class="td-rail" id="td-rail"></div>
+  <div class="box td-stage" id="td-stage" style="margin-top:6px"></div>
+</div>
+<div class="viva"><b>Viva Q: How do you know what the middle layers are doing?</b><br>I used the "logit lens": after any block, I pass the stream through the final LayerNorm and the output layer, as if the model stopped there. For "Dogs need fresh water every", blocks 1–6 guess small words like "in" and "to". From block 7, the guess becomes "day", and it gets more confident up to block 11.</div>
+
 <h2>3. Embeddings: "what" and "where"</h2>
 <p>The model can't work with an ID like 3852 directly. The <b>token embedding table</b> is a big table with one row of 768 learned numbers per token (8,192 rows). Looking up a token = taking its row. Tokens with similar meanings end up with similar rows during training.</p>
 <p>But attention (next chapter) has no sense of order: "dog bites man" and "man bites dog" would look the same. So the model also has a <b>position embedding table</b>: one learned row of 768 numbers per position (0 to 255). The two rows are simply <b>added</b>: <code>x = token embedding + position embedding</code>.</p>
@@ -171,6 +221,8 @@ if module.bias is not None:
 </main>
 <script src="js/common.js"></script>
 <script src="js/model3d.js?v=12"></script>
+<script src="js/trace-data.js?v=1"></script>
+<script src="js/trace-demo.js?v=4"></script>
 <style>@media (max-width:900px){.arch-grid{grid-template-columns:1fr !important}}</style>
 <script>
 // ---------- architecture diagram ----------

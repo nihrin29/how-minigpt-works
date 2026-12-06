@@ -169,16 +169,18 @@ scaler.step(optimizer)                  # 4. update the numbers</pre>
   .nv-hist { margin-top: 10px; font-size: 14px; color: var(--ink-2); }
   #nv-say { min-height: 150px; }
   .controls input[type=number] { width: 70px; }
+  .cap { background: #1f2a24; color: #fff; border-radius: 10px; padding: 8px 14px; margin: 8px 0; font-size: 15.5px; line-height: 1.5; min-height: 1.5em; text-align: center; }
 </style>
 <div class="widget">
   <div class="wtitle">One training step, animated</div>
-  <div class="whint">Green = forward pass, red = backward pass. You can change the inputs, the target and the learning rate; every number updates. At the end, press "Do another step" to keep training.</div>
+  <div class="whint">Press play and turn your sound on: a narrator explains every step. Green = forward pass, red = backward pass. You can change the inputs, the target and the learning rate; every number updates. At the end, press "Do another step" to keep training.</div>
   <div class="controls">
     <button class="btn" id="nv-play">▶ Play</button>
     <button class="btn ghost" id="nv-prev">◀ Back</button>
     <button class="btn ghost" id="nv-next">Next ▶</button>
     <button class="btn" id="nv-again" style="display:none">Do another step ↻</button>
     <button class="btn ghost" id="nv-reset">Start over</button>
+    <button class="btn ghost" id="nv-voice">🔊 Voice on</button>
   </div>
   <div class="controls">
     <label>x₁ <input type="number" id="nv-x1" value="2" step="0.5"></label>
@@ -187,6 +189,7 @@ scaler.step(optimizer)                  # 4. update the numbers</pre>
     <label>learning rate <input type="number" id="nv-lr" value="0.1" step="0.05" min="0"></label>
   </div>
   <div class="nv-rail" id="nv-rail"></div>
+  <div class="cap" id="nv-cap"></div>
   <svg id="nv" viewBox="0 0 730 340" width="100%" style="max-width:730px;display:block;margin:auto"></svg>
   <div class="box" id="nv-say" style="margin:10px 0 0"></div>
   <div class="mine" id="nv-mine" style="margin-top:10px"></div>
@@ -274,7 +277,8 @@ model.train()</pre>
 
 </main>
 <script src="js/common.js"></script>
-<script src="js/nn-video.js?v=3"></script>
+<script src="js/narrate.js?v=1"></script>
+<script src="js/nn-video.js?v=4"></script>
 <script>
 // ---------- activation functions ----------
 const relu = (x) => Math.max(0, x);

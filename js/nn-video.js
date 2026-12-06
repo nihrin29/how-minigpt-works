@@ -5,7 +5,7 @@
   if (!svg) return;
   const $ = (id) => document.getElementById(id);
   const START = { w11: 0.5, w12: -0.3, b1: 0.1, w21: -0.4, w22: 0.6, b2: 0, v1: 0.7, v2: 0.5, c: 0.1 };
-  let p = { ...START }, stage = 0, timer = null, hist = [];
+  let p = { ...START }, stage = 0, hist = [];
   const f = (v) => { const s = v !== 0 && Math.abs(v) < 0.0005 ? Number(v.toPrecision(2)).toFixed(-Math.floor(Math.log10(Math.abs(v))) + 1) : String(+v.toFixed(4)); return s.startsWith("-") ? "−" + s.slice(1) : s; };
   const k = (v) => (v < 0 ? "(" + f(v) + ")" : f(v));   // wrap negatives in brackets inside a sum
   const relu = (z) => Math.max(0, z);
@@ -143,21 +143,37 @@
     $("nv-next").disabled = stage === LAST;
     $("nv-again").style.display = stage === LAST ? "" : "none";
   }
-  const go = (i) => { stage = Math.max(0, Math.min(LAST, i)); render(); };
-  const stop = () => { clearInterval(timer); timer = null; $("nv-play").textContent = "▶ Play"; };
+  // ---------- what the narrator says at each step (real numbers, read aloud) ----------
+  function narration() {
+    const r = compute(), g = r.g, n = Narrator.say, P = p;
+    const onOff = (i) => (i === 1 ? r.z1 : r.z2) > 0;
+    const L = [
+      `This is a tiny neural network. Two inputs on the left, two hidden neurons in the middle, and one output on the right. Every line is a weight: a knob the network can turn. Each neuron also has a bias, one more knob. That's nine knobs in total. My real GPT has the same kind of knobs, just 98.6 million of them. We want the output to be ${n(r.t)}. Let's watch one complete training step: the forward pass, the loss, the backward pass, and the update.`,
+      `First, the forward pass. The inputs arrive. x one is ${n(r.x1)}, and x two is ${n(r.x2)}. In my GPT, each token arrives as 768 numbers instead of two.`,
+      `Hidden neuron one multiplies each input by the weight on its line, adds them up, and then adds its bias. ${n(P.w11)} times ${n(r.x1)}, plus ${n(P.w12)} times ${n(r.x2)}, plus ${n(P.b1)}. That gives ${n(r.z1)}.`,
+      `Neuron two does exactly the same thing with its own weights. ${n(P.w21)} times ${n(r.x1)}, plus ${n(P.w22)} times ${n(r.x2)}, plus ${n(P.b2)}. That gives ${n(r.z2)}.`,
+      `Now the activation function, ReLU. It keeps positive numbers, and turns negative numbers into zero. So neuron one gives ${n(r.a1)}, and neuron two gives ${n(r.a2)}. ${!onOff(1) || !onOff(2) ? "A neuron that gives zero is switched off for this input. Remember that, because it matters in the backward pass. " : ""}My GPT uses GELU, which is a smoother version of this bend.`,
+      `The output neuron does the same weighted sum, using the hidden values. ${n(P.v1)} times ${n(r.a1)}, plus ${n(P.v2)} times ${n(r.a2)}, plus the bias ${n(P.c)}. That gives ${n(r.y)}. This is the network's answer.`,
+      `How wrong is it? We wanted ${n(r.t)}, and we got ${n(r.y)}. The loss is the difference, squared. That's ${String(+r.L.toFixed(4))}. Training means making this number smaller. So now, the backward pass works out how each knob should change.`,
+      `The backward pass starts at the loss. If the output moved up a little, how would the loss change? That slope is two times, y minus the target. Which is ${n(r.dy)}. ${r.dy < 0 ? "It's negative. So pushing the output up would lower the loss. The output is too small." : "It's positive. So pushing the output down would lower the loss. The output is too big."}`,
+      `Now the output weights. By the chain rule, each weight's gradient is the output's slope, times whatever that weight was multiplied by. For v one, ${n(r.dy)} times ${n(r.a1)} gives ${n(g.v1)}. For v two, ${n(r.dy)} times ${n(r.a2)} gives ${n(g.v2)}. ${r.a1 === 0 || r.a2 === 0 ? "A weight whose input was zero didn't affect the answer at all. So it gets no blame. " : ""}And the bias c gets ${n(g.c)}.`,
+      `Next, we pass the blame back to the hidden neurons, through the weights that connect them to the output. Neuron one gets ${n(r.dy)} times ${n(P.v1)}, which is ${n(r.da1)}. Neuron two gets ${n(r.dy)} times ${n(P.v2)}, which is ${n(r.da2)}.`,
+      `The blame also has to pass back through ReLU. Where a neuron was on, ReLU's slope is one, so the blame passes straight through. Where it was off, the slope is zero, so the blame is blocked. ${[1, 2].map((i) => onOff(i) ? `Neuron ${i} was on, so it gets ${n(i === 1 ? r.dz1 : r.dz2)}.` : `Neuron ${i} was off, so it gets zero, and its weights won't change in this step.`).join(" ")}`,
+      `Finally, the first-layer weights. Each one's gradient is its neuron's blame, times the input on its line. w one one gets ${n(g.w11)}. w one two gets ${n(g.w12)}. w two one gets ${n(g.w21)}. And w two two gets ${n(g.w22)}. Now all nine gradients are ready. In PyTorch, this whole backward pass is a single line: loss dot backward. In my GPT, it calculates 98.6 million gradients at once.`,
+      `Now the update. Every knob takes a small step against its gradient. New value equals old value, minus the learning rate times the gradient. With a learning rate of ${n(r.lr)}, w one one goes from ${n(P.w11)} to ${n(r.np.w11)}, and v one goes from ${n(P.v1)} to ${n(r.np.v1)}. Knobs with a zero gradient don't move. This is optimizer dot step. My GPT used AdamW, a smarter version of this rule.`,
+      `Let's run the forward pass again, with the new knobs. The output is now ${n(r.ny)}, and the loss ${r.nL < r.L ? "dropped" : "went"} from ${String(+r.L.toFixed(4))} to ${String(+r.nL.toPrecision(2))}. ${r.nL < r.L ? "That's learning!" : "It got worse, because the learning rate is too big. The step jumped over the bottom."} My GPT repeated this step 122 thousand times.`,
+    ];
+    return L[stage];
+  }
 
+  const go = (i) => { stage = Math.max(0, Math.min(LAST, i)); render(); };
   $("nv-rail").innerHTML = NAMES.map((n, i) => `<button class="nv-stop${i >= 7 && i <= 11 ? " back" : ""}" data-i="${i}">${n}</button>`).join("");
-  $("nv-rail").onclick = (ev) => { const b = ev.target.closest(".nv-stop"); if (b) { stop(); go(+b.dataset.i); } };
-  $("nv-play").onclick = () => {
-    if (timer) return stop();
-    if (stage === LAST) go(0);
-    $("nv-play").textContent = "❚❚ Pause";
-    timer = setInterval(() => (stage >= LAST ? stop() : go(stage + 1)), 3800);
-  };
-  $("nv-prev").onclick = () => { stop(); go(stage - 1); };
-  $("nv-next").onclick = () => { stop(); go(stage + 1); };
-  $("nv-again").onclick = () => { const r = compute(); hist.push(r.L); p = r.np; go(1); };
-  $("nv-reset").onclick = () => { stop(); p = { ...START }; hist = []; go(0); };
+  const PL = Narrator.player({ last: LAST, stage: () => stage, show: go, text: narration, play: $("nv-play"), voice: $("nv-voice"), caption: $("nv-cap"), seconds: () => 4 });
+  $("nv-rail").onclick = (ev) => { const b = ev.target.closest(".nv-stop"); if (b) PL.go(+b.dataset.i); };
+  $("nv-prev").onclick = () => PL.go(stage - 1);
+  $("nv-next").onclick = () => PL.go(stage + 1);
+  $("nv-again").onclick = () => { const r = compute(); hist.push(r.L); p = r.np; PL.go(1); };
+  $("nv-reset").onclick = () => { PL.pause(); p = { ...START }; hist = []; go(0); };
   ["nv-x1", "nv-x2", "nv-t", "nv-lr"].forEach((id) => ($(id).oninput = () => { hist = []; render(); }));
   render();
 })();

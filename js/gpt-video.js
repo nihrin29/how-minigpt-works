@@ -80,7 +80,7 @@
   const HC = (j) => (j < 2 ? "#7a4fb5" : "#2a9d8f");   // head 1 columns purple, head 2 teal
 
   // ---------- the steps ----------
-  let sent = "the dog drinks", R, stage = 0, cyc = 0, timer = null, cycTimer = null;
+  let sent = "the dog drinks", R, stage = 0, cyc = 0, cycTimer = null;
   const words = () => sent.split(" ");
   const STEPS = [
     ["The model", "", () => {
@@ -267,21 +267,51 @@
     clearInterval(cycTimer);
     if (s.cycle) cycTimer = setInterval(() => { cyc = (cyc + 1) % s.cycle; render(false); }, 1500);
   }
+  // ---------- what the narrator says at each step (real numbers, read aloud) ----------
+  function narration() {
+    R = forward(words().map((w) => VOC.indexOf(w)));
+    const n = Narrator.say, P = Narrator.pct, w = words(), last = w[2], animal = w[1];
+    const L1 = lnRow(R.x0[2], W["ln1.w"], W["ln1.b"]);
+    const a1 = R.heads[0].att[2][1], a2 = R.heads[1].att[2][1], best = a1 >= a2 ? 1 : 2, bestA = Math.max(a1, a2);
+    const pr = R.probs[2], order = pr.map((v, i) => i).sort((a, b) => pr[b] - pr[a]);
+    const lg = R.logits[2];
+    const ans = { "the dog drinks": "water", "the cat drinks": "milk", "the dog eats": "food", "the cat eats": "food" }[sent];
+    const pa = pr[VOC.indexOf(ans)];
+    const realPieces = REAL[sent].map((t) => t[0].trim());
+    const N = [
+      `This is a tiny copy of my GPT. It's built with exactly the same code, just shrunk so that every number fits on the screen. Each token gets 4 numbers instead of 768. There are 2 attention heads instead of 12, and 1 transformer block instead of 13. I trained it on four short sentences, like: the dog drinks water, and the cat drinks milk. Now we'll give it the words: ${sent}. And we'll follow every number until it guesses the next word. Here's the tricky part. The word ${last} alone isn't enough. After dog drinks comes water, but after cat drinks comes milk. So the last word has to look back at the animal. Let's see how it does that.`,
+      `Step 1. The model can't read letters, so the tokenizer turns each word into a number, called its ID. The is ${R.ids[0]}. ${animal} is ${R.ids[1]}. And ${last} is ${R.ids[2]}. My real tokenizer has 8,192 tokens. It would actually cut ${last} into two pieces: ${realPieces[2]}, and ${realPieces[3]}.`,
+      `Step 2, the token embedding. Each ID picks its own row from a table of learned numbers. Row ${R.ids[2]} is the vector for ${last}. Think of it as the word's meaning, written as numbers. Words used in similar ways end up with similar rows. Here each row has 4 numbers. In my GPT, the table has 8,192 rows, with 768 numbers in each row.`,
+      `Step 3, the position. Attention on its own can't tell the order of words. Dog bites man would look the same as man bites dog. So each position also has its own learned row, and we simply add it to the token's row. The result is the input vector, the starting point of everything else. My model has 256 position rows, one for every slot in its window.`,
+      `Step 4, layer norm. Before attention, each word's numbers are rescaled, so that their average is zero and their spread is one. Then they're stretched and shifted by two learned lists, called gamma and beta. For ${last}, the average was ${n(L1.m)}, and the variance was ${n(L1.va)}. This keeps the numbers in a steady range, so training doesn't blow up.`,
+      `Step 5, queries, keys and values. Each word multiplies its numbers by three learned matrices, to make three new vectors. The query says: what am I looking for? The key says: what do I contain? And the value says: what will I pass on, if someone looks at me? Watch the highlighted cell. Each number in Q is one row times one column: four multiplications, added up. The purple columns belong to head 1, and the teal columns to head 2. In my GPT, one layer makes all three at once: 2,304 numbers per token, split into 12 heads of 64.`,
+      `Step 6, the attention scores, for head 1. Each word's query is compared with every word's key, using a dot product. That means: multiply the matching numbers, and add them up. A big score means: this is what I was looking for. Then we divide by the square root of the head size, here the square root of 2, to keep the numbers calm. The score for ${last} looking at ${animal} is ${n(R.heads[0].raw[2][1])}. My heads are 64 numbers wide, so they divide by 8. And each head makes a table of 256 by 256 scores.`,
+      `Step 7, the causal mask. A word may only look at itself, and the words before it. Never the future. Otherwise, during training, it could simply peek at the answer. So every score above the diagonal becomes minus infinity. My model uses the same triangle, just 256 wide.`,
+      `Step 8, softmax. Each row of scores becomes a set of percentages that add up to 100. Minus infinity becomes exactly zero. Now look at the last row. ${last} puts ${P(bestA)} of head ${best}'s attention on ${animal}. ${bestA > 0.4 ? "It has learned to look back at the animal, which is exactly the clue it needs." : "That's how much the animal matters here."} In my model, each of the 12 heads learns to look for its own kind of pattern.`,
+      `Step 9, collecting the values. Each word's output is a mix of everyone's value vectors, weighted by those attention percentages. So information about the ${animal} now flows into the word ${last}. Then the two heads' outputs are joined side by side, back to 4 numbers. In my GPT, 12 heads of 64 join back into 768.`,
+      `Step 10, the output projection. One more learned matrix, plus a bias, mixes together what the heads found, and brings it back into the shape of the stream. That's the end of the attention part. In my GPT, this layer has 590 thousand parameters per block.`,
+      `Step 11, the residual connection. The attention result is added to the original input, instead of replacing it. So each word keeps what it was, and gains what it learned from the others. In my code, that's the line: x equals x, plus attention of layer norm of x.`,
+      `Step 12, another layer norm, with its own gamma and beta, to get ready for the feed-forward network.`,
+      `Step 13, the feed-forward network. Attention let the words talk to each other. Now each word thinks on its own. Its 4 numbers are multiplied up into 16, four times wider, to give it room to work things out. Each of the 16 is one neuron: a weighted sum plus a bias, just like in chapter 1. In my GPT, this goes from 768 up to 3,072 for every token.`,
+      `Step 14, GELU, the bend. Positive numbers pass through almost unchanged. Negative numbers get squashed close to zero. Without this bend, the whole network would collapse into one straight line, no matter how many layers it had.`,
+      `Step 15. The 16 numbers are multiplied back down to 4, so they fit the stream again. In my GPT, that's from 3,072 back down to 768. These two feed-forward layers hold about two thirds of each block's parameters.`,
+      `Step 16. We add again: x equals x, plus the feed-forward output. And that's one complete transformer block. Its output has exactly the same shape as its input, which is why blocks can be stacked. My GPT runs steps 4 to 16 thirteen times, and each block has its own 7 million parameters.`,
+      `Step 17, a final layer norm, just before turning the numbers into word scores.`,
+      `Step 18, scoring every word. The last word's 4 numbers are compared, with a dot product, against every row of the token embedding table. That's the same table from step 2, reused. This trick is called weight tying. Then a bias is added for each word. ${VOC[order[0]]} gets the highest score, ${n(lg[order[0]])}, and ${VOC[order[1]]} comes next, with ${n(lg[order[1]])}. My GPT scores all 8,192 tokens this way.`,
+      `Step 19, softmax again. The scores become probabilities. The model says: ${VOC[order[0]]}, with ${P(pr[order[0]])}. So, ${sent}, ${VOC[order[0]]}. When my GPT writes, it picks a token at random using these probabilities, adds it to its window, and runs this whole journey again for the next word.`,
+      `Last step: during training, we measure how wrong it was. The correct word was ${ans}. The loss is minus the log of the probability it gave to that word. Here that's ${String(+(-Math.log(pa)).toFixed(3))}. A model that knew nothing would score about 2.08 here. My GPT started near 9, the log of 8,192, and backpropagation from chapter 1 pushed that down, over 122 thousand training steps.`,
+    ];
+    return N[stage];
+  }
+
   const go = (i) => { stage = Math.max(0, Math.min(LAST, i)); cyc = 0; render(true); };
-  const stop = () => { clearInterval(timer); timer = null; $("gv-play").textContent = "▶ Play"; };
   $("gv-rail").innerHTML = STEPS.map((st, i) => `<button class="gv-stop${i >= 4 && i <= 16 ? " blk" : ""}" data-i="${i}">${i ? i + ". " : ""}${st[0]}</button>`).join("");
-  $("gv-rail").onclick = (ev) => { const b = ev.target.closest(".gv-stop"); if (b) { stop(); go(+b.dataset.i); } };
-  $("gv-play").onclick = () => {
-    if (timer) return stop();
-    if (stage === LAST) go(0);
-    $("gv-play").textContent = "❚❚ Pause";
-    timer = setInterval(() => (stage >= LAST ? stop() : go(stage + 1)), +$("gv-speed").value * 1000);
-  };
-  $("gv-speed").onchange = () => { if (timer) { stop(); $("gv-play").click(); } };
-  $("gv-prev").onclick = () => { stop(); go(stage - 1); };
-  $("gv-next").onclick = () => { stop(); go(stage + 1); };
+  const PL = Narrator.player({ last: LAST, stage: () => stage, show: go, text: narration, play: $("gv-play"), voice: $("gv-voice"), caption: $("gv-cap"), seconds: () => +$("gv-speed").value });
+  $("gv-rail").onclick = (ev) => { const b = ev.target.closest(".gv-stop"); if (b) PL.go(+b.dataset.i); };
+  $("gv-prev").onclick = () => PL.go(stage - 1);
+  $("gv-next").onclick = () => PL.go(stage + 1);
   $("gv-sent").innerHTML = Object.keys(REAL).map((s) => `<option>${s}</option>`).join("");
-  $("gv-sent").onchange = (ev) => { sent = ev.target.value; render(true); };
+  $("gv-sent").onchange = (ev) => { sent = ev.target.value; PL.go(stage); };
   // only run the cycling while the widget is on screen
   new IntersectionObserver((en) => { if (!en[0].isIntersecting) clearInterval(cycTimer); else render(false); }).observe(root);
   render(true);

@@ -157,6 +157,41 @@ scaler.step(optimizer)                  # 4. update the numbers</pre>
   <li><code>optimizer.step()</code><span><b>Gradient descent</b>: the optimizer (AdamW) moves every parameter a small step downhill.</span></li>
 </ul>
 
+<h3>Watch one full training step, number by number</h3>
+<p>Those four lines are easy to read and hard to picture. So here is one complete training step on a network small enough to follow by hand: 2 inputs, 2 hidden neurons, 1 output, 9 knobs. Every number on screen is really calculated. Press play and watch the data go <b>forward</b> (green), the blame go <b>backward</b> (red), and the knobs get updated. The green box under each step says what the same step looks like in my real GPT.</p>
+<style>
+  .nv-rail { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; }
+  .nv-stop { font: 600 12.5px var(--sans); border: 1px solid var(--line); background: #e4efe8; color: var(--ink-2); border-radius: 8px; padding: 6px 9px; cursor: pointer; }
+  .nv-stop.back { background: #fbe3d3; }
+  .nv-stop.done { opacity: .65; }
+  .nv-stop.on { background: var(--orange); border-color: var(--orange); color: #fff; opacity: 1; }
+  .nv-calc { font: 15px/1.7 var(--mono); background: var(--code-bg); border-radius: 10px; padding: 10px 14px; margin: 10px 0; overflow-x: auto; }
+  .nv-hist { margin-top: 10px; font-size: 14px; color: var(--ink-2); }
+  #nv-say { min-height: 150px; }
+  .controls input[type=number] { width: 70px; }
+</style>
+<div class="widget">
+  <div class="wtitle">One training step, animated</div>
+  <div class="whint">Green = forward pass, red = backward pass. You can change the inputs, the target and the learning rate; every number updates. At the end, press "Do another step" to keep training.</div>
+  <div class="controls">
+    <button class="btn" id="nv-play">▶ Play</button>
+    <button class="btn ghost" id="nv-prev">◀ Back</button>
+    <button class="btn ghost" id="nv-next">Next ▶</button>
+    <button class="btn" id="nv-again" style="display:none">Do another step ↻</button>
+    <button class="btn ghost" id="nv-reset">Start over</button>
+  </div>
+  <div class="controls">
+    <label>x₁ <input type="number" id="nv-x1" value="2" step="0.5"></label>
+    <label>x₂ <input type="number" id="nv-x2" value="1" step="0.5"></label>
+    <label>target <input type="number" id="nv-t" value="1" step="0.5"></label>
+    <label>learning rate <input type="number" id="nv-lr" value="0.1" step="0.05" min="0"></label>
+  </div>
+  <div class="nv-rail" id="nv-rail"></div>
+  <svg id="nv" viewBox="0 0 730 340" width="100%" style="max-width:730px;display:block;margin:auto"></svg>
+  <div class="box" id="nv-say" style="margin:10px 0 0"></div>
+  <div class="mine" id="nv-mine" style="margin-top:10px"></div>
+</div>
+
 <h2>9. Training loss, validation loss, overfitting</h2>
 <p>The data is split: <b>training data</b> (the model learns from it) and <b>validation data</b> (kept aside, never trained on). The <b>validation loss</b> shows how well the model does on text it has never seen. If training loss keeps falling but validation loss starts rising, the model is <b>memorising</b> instead of learning: that's <b>overfitting</b>. My training checks both every 2,000 steps and saves the version with the <b>best validation loss</b>.</p>
 <p>Two tools decide how much memorising can happen: how many times the model sees the same data (<b>epochs</b>, next section) and <b>dropout</b> (the section after).</p>
@@ -239,6 +274,7 @@ model.train()</pre>
 
 </main>
 <script src="js/common.js"></script>
+<script src="js/nn-video.js?v=3"></script>
 <script>
 // ---------- activation functions ----------
 const relu = (x) => Math.max(0, x);

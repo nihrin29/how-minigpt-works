@@ -24,7 +24,7 @@
   const X = 16, Z = 6;   // drawn size of one T × C slab: 16 columns (each = 16 positions) × 6 deep (= 768)
 
   // ---------- state ----------
-  let W = 0, H = 0, yaw = -0.62, pitch = 0.32, zoom = 1, auto = true;
+  let W = 0, H = 0, yaw = -0.45, pitch = 0.25, zoom = 1, auto = true, autoT = 0;
   let mode = "overview", open = -1, e = 0, run = null, hits = [];
   const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -97,17 +97,21 @@
     // ---------- labels for the current mode ----------
     const L = (x, y, z, text, dx = 14, dy = 0, strong = false) => labels.push({ p: [x, y, z], text, dx, dy, strong });
     const mid = (i) => (blockY.at(i)[0] + blockY.at(i)[1]) / 2;
+    // (the model lies on its side: a label at x = 8 sits above a slab, at x = -8 below it)
     if (mode === "overview") {
-      L(8, -4.2, 0, "Input: token IDs (256 positions)");
-      L(8, -2.6, 0, "Embedding: token + position");
-      L(8, mid(6), 0, "13 Transformer blocks", 14, 0, true);
-      L(8, y + 0.55, 0, "Final LayerNorm + output layer", 14, 10);
-      L(8, y + 1.6, 0, "Next token: 8,192 scores", 14, -10);
+      L(-8, -4.2, 0, "Input: token IDs", 0, 22);
+      L(8, -2.6, 0, "Embedding", 0, -16);
+      L(8, mid(6), 0, "13 Transformer blocks", 0, -16, true);
+      L(-8, y + 0.55, 0, "Output layer: 8,192 scores", 0, 22);
+      L(8.2, y + 1.6, 0, "Next token", 0, -16);
     }
-    if (mode === "blocks") blockY.forEach((_, i) => L(8, mid(i), 0, "Block " + (i + 1), 12, 0, i === open));
-    if (mode === "context") dims.push({ a: [-8, -4.9, 0.6], b: [8, -4.9, 0.6], text: "context window: 256 positions (16 columns drawn, 16 positions each)" });
-    if (mode === "width") dims.push({ a: [8.4, -2.6, -Z / 2], b: [8.4, -2.6, Z / 2], text: "model width: 768 numbers per position" });
-    if (mode === "residual") L(-9.7, mid(9), 0, "residual stream: x = x + block(x)", -14, 0, true);
+    if (mode === "blocks") {
+      blockY.forEach((_, i) => L(8, mid(i), 0, String(i + 1), 0, -12, true));
+      L(-8, mid(6), 0, "13 blocks: same shape, different learned numbers", 0, 22);
+    }
+    if (mode === "context") dims.push({ a: [-8, -5.4, 0.6], b: [8, -5.4, 0.6], text: "context: 256 positions", left: true });
+    if (mode === "width") dims.push({ a: [8.4, -2.6, -Z / 2], b: [8.4, -2.6, Z / 2], text: "width: 768 numbers per position" });
+    if (mode === "residual") L(-9.7, mid(9), 0, "residual stream: x = x + block(x)", 0, 22, true);
     if (mode === "heads" && open >= 0 && e > 0.6) {
       const s = sub.find((q) => q[0] === "attn");
       if (s) dims.push({ a: [8.4, s[1], -Z / 2 - 1.2], b: [8.4, s[1], Z / 2 + 1.2], text: "12 heads × 64 numbers = 768" });
@@ -118,7 +122,8 @@
     }
     if (open >= 0 && e > 0.6 && (mode === "block" || mode === "overview")) {
       const names = { ln1: "LayerNorm 1", attn: "12 attention heads", proj: "join heads + project", ln2: "LayerNorm 2", ffUp: "up: 768 → 3,072 + GELU", ffDown: "down: 3,072 → 768" };
-      sub.forEach(([k, cy]) => L(8, cy, k === "ffUp" ? 0 : 0, names[k], 12));
+      const spot = { ln1: [-8, 22], attn: [8, -14], proj: [-8, 40], ln2: [8, -32], ffUp: [-8, 58], ffDown: [8, -50] };   // staggered above / below
+      sub.forEach(([k, cy]) => L(spot[k][0], cy, 0, names[k], 0, spot[k][1]));
     }
     return { boxes, labels, dims, minY: -4.6, maxY: topY, focus };
   }
@@ -126,15 +131,16 @@
   // ---------- camera ----------
   let cam;
   function setCam(s) {
-    const cy = (s.minY + s.maxY) / 2, span = s.maxY - s.minY;
+    const mid = (s.minY + s.maxY) / 2, span = s.maxY - s.minY;
     const t = open >= 0 ? e : 0;   // while a block opens, fly the camera to it
-    cam = { cy: lerp(cy, s.focus, t), cx: 0, sx: lerp(0, -0.16 * W, t), dist: lerp(span * 1.9 + 14, 30, t) / zoom, f: H * 1.55, cyw: Math.cos(yaw), syw: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) };
+    cam = { cx: lerp(mid, s.focus, t), cy: 0, sx: 0, dist: lerp(span * 1.25 + 10, 30, t) / zoom, f: H * 1.55, cyw: Math.cos(yaw), syw: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) };
   }
   const rot = (x, y, z) => {   // world → camera (yaw around y, then pitch around x)
     const x1 = x * cam.cyw - z * cam.syw, z1 = x * cam.syw + z * cam.cyw;
     return [x1, y * cam.cp - z1 * cam.sp, y * cam.sp + z1 * cam.cp];
   };
-  const toCam = (p) => { const r = rot(p[0] - cam.cx, p[1] - cam.cy, p[2]); r[2] += cam.dist; return r; };
+  // the scene is built standing up; swapping its x and y lays it on its side (input left, output right)
+  const toCam = (p) => { const r = rot(p[1] - cam.cx, p[0] - cam.cy, p[2]); r[2] += cam.dist; return r; };
   const toScreen = (c) => [W / 2 + cam.sx + (c[0] * cam.f) / c[2], H / 2 - (c[1] * cam.f) / c[2]];
 
   // ---------- drawing ----------
@@ -154,7 +160,7 @@
       for (const [sx, sy, sz] of [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]])
         v.push(toCam([b.x + (sx * b.w) / 2, b.y + (sy * b.h) / 2, b.z + (sz * b.d) / 2]));
       FACES.forEach((f) => {
-        const nrm = rot(f[4], f[5], f[6]);
+        const nrm = rot(f[5], f[4], f[6]);   // same x/y swap as toCam
         const c = [0, 1, 2].map((k) => (v[f[0]][k] + v[f[1]][k] + v[f[2]][k] + v[f[3]][k]) / 4);
         if (nrm[0] * c[0] + nrm[1] * c[1] + nrm[2] * c[2] >= 0) return;   // facing away
         if ([f[0], f[1], f[2], f[3]].some((k) => v[k][2] < 1)) return;   // behind the camera
@@ -177,14 +183,16 @@
       ctx.strokeStyle = "#1f4d3a"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
       const ang = Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2;
       [a, b].forEach((p) => { ctx.beginPath(); ctx.moveTo(p[0] + 6 * Math.cos(ang), p[1] + 6 * Math.sin(ang)); ctx.lineTo(p[0] - 6 * Math.cos(ang), p[1] - 6 * Math.sin(ang)); ctx.stroke(); });
-      text((a[0] + b[0]) / 2 + 8, (a[1] + b[1]) / 2 - 12, d.text, true, "left");
+      if (d.left) text(Math.min(a[0], b[0]) - 10, (a[1] + b[1]) / 2 + 4, d.text, true, "right");
+      else text((a[0] + b[0]) / 2 + 8, (a[1] + b[1]) / 2 - 12, d.text, true, "left");
     });
-    // labels with a short leader line
+    // labels with a short leader line (dx = 0: the text sits centred above or below its point)
     s.labels.forEach((l) => {
       const p = toScreen(toCam(l.p));
       const tx = p[0] + l.dx, ty = p[1] + l.dy;
-      ctx.strokeStyle = "rgba(31,77,58,0.55)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(tx - (l.dx > 0 ? 3 : -3), ty); ctx.stroke();
-      text(tx, ty + 4, l.text, l.strong, l.dx > 0 ? "left" : "right");
+      const endY = l.dx === 0 ? ty + (l.dy < 0 ? 2 : -12) : ty;
+      ctx.strokeStyle = "rgba(31,77,58,0.55)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(tx - (l.dx > 0 ? 3 : l.dx < 0 ? -3 : 0), endY); ctx.stroke();
+      text(tx, ty + 4, l.text, l.strong, l.dx > 0 ? "left" : l.dx < 0 ? "right" : "center");
     });
   }
   function text(x, y, words, strong, align) {
@@ -196,7 +204,7 @@
 
   // ---------- explanations ----------
   const TEXT = {
-    overview: `<b>The whole model, bottom to top.</b> 256 token IDs go in. The embedding turns each into 768 numbers. 13 identical Transformer blocks refine those numbers. The output layer turns them into 8,192 scores (one per possible next token) at every position.<br><b>${n(P.total)}</b> parameters in total. Drag to rotate, click any block to open it.`,
+    overview: `<b>The whole model, left to right.</b> 256 token IDs go in. The embedding turns each into 768 numbers. 13 identical Transformer blocks refine those numbers. The output layer turns them into 8,192 scores (one per possible next token) at every position.<br><b>${n(P.total)}</b> parameters in total. Drag to rotate, click any block to open it.`,
     context: `<b>Context window (block_size) = 256.</b> The model reads up to 256 tokens at once, and every block works on all 256 positions in parallel. The drawing shows 16 columns to stay readable; each stands for 16 positions.<br>Position embedding: 256 × 768 = <b>${n(P.posEmb)}</b> parameters.`,
     width: `<b>Model width (n_embd) = 768.</b> Every position carries a vector of 768 numbers through the whole model; that's the depth of every slab. These 768 numbers are the "residual stream".<br>Token embedding: 8,192 × 768 = <b>${n(P.tokEmb)}</b> parameters (shared with the output layer by weight tying).`,
     heads: `<b>12 attention heads per block, each 64 numbers wide: 12 × 64 = 768.</b> Each head looks for its own kind of relationship between positions (one might track the subject, another the previous word). Their outputs are joined back into 768 numbers and projected.<br>Attention per block: ${n(P.qkv)} (Q, K, V) + ${n(P.proj)} (projection) = <b>${n(P.attn)}</b>.`,
@@ -204,7 +212,7 @@
     ff: `<b>Feed-forward: each position on its own goes 768 → 3,072 (4× wider) → GELU → back to 768.</b> The wide middle gives every token room to "think" about what attention gathered.<br>Per block: <b>${n(P.ff)}</b>. All 13: <b>${n(13 * P.ff)}</b>, the biggest share of the model.`,
     residual: `<b>Residual stream (the green pipe).</b> Blocks don't replace the 768 numbers, they <i>add</i> to them: <code>x = x + attn(ln1(x))</code>, then <code>x = x + ffwd(ln2(x))</code>. This highway lets the training signal (the gradient) flow straight down through all 13 blocks.`,
   };
-  const blockText = (i) => `<b>Block ${i + 1} of 13, opened.</b> Bottom to top: LayerNorm 1 (${n(P.ln)}) → 12 heads: Q, K, V (${n(P.qkv)}) → join heads + projection (${n(P.proj)}) → add to the stream → LayerNorm 2 (${n(P.ln)}) → up 768 → 3,072 (${n(P.ffUp)}) → GELU → down 3,072 → 768 (${n(P.ffDown)}) → add.<br>Total: <b>${n(P.block)}</b> parameters. Click the block again to close it.`;
+  const blockText = (i) => `<b>Block ${i + 1} of 13, opened.</b> Left to right: LayerNorm 1 (${n(P.ln)}) → 12 heads: Q, K, V (${n(P.qkv)}) → join heads + projection (${n(P.proj)}) → add to the stream → LayerNorm 2 (${n(P.ln)}) → up 768 → 3,072 (${n(P.ffUp)}) → GELU → down 3,072 → 768 (${n(P.ffDown)}) → add.<br>Total: <b>${n(P.block)}</b> parameters. Click the block again to close it.`;
   const STAGES = ["<b>Input.</b> 256 token IDs, numbers between 0 and 8,191. Shape (B, T) = (64, 256).",
     "<b>Embedding.</b> Each ID looks up its 768-number vector, and the position vector is added. Shape (64, 256, 768)."]
     .concat(Array.from({ length: 13 }, (_, i) => `<b>Block ${i + 1} of 13.</b> Attention lets each position gather information from earlier positions; the feed-forward then works on each position alone. Both results are added to the stream. Shape in and out: (64, 256, 768).`))
@@ -225,7 +233,7 @@
   document.querySelectorAll(".m3d-mode").forEach((b) => (b.onclick = () => setMode(b.dataset.m)));
   document.getElementById("m3d-open").onchange = (ev) => { run = null; open = +ev.target.value; mode = open >= 0 ? "block" : "overview"; setInfo(); };
   document.getElementById("m3d-zoom").oninput = (ev) => (zoom = +ev.target.value);
-  document.getElementById("m3d-reset").onclick = () => { yaw = -0.62; pitch = 0.32; zoom = 1; document.getElementById("m3d-zoom").value = 1; auto = true; setMode("overview"); };
+  document.getElementById("m3d-reset").onclick = () => { yaw = -0.45; pitch = 0.25; zoom = 1; autoT = 0; document.getElementById("m3d-zoom").value = 1; auto = true; setMode("overview"); };
   document.getElementById("m3d-run").onclick = () => { open = -1; mode = "overview"; document.getElementById("m3d-open").value = -1; run = { t0: performance.now(), stage: 0 }; setInfo(); };
 
   // drag to rotate, click to open a block
@@ -266,7 +274,7 @@
   // ---------- size + animation loop (only while visible) ----------
   function resize() {
     const dpr = window.devicePixelRatio || 1;
-    W = cv.clientWidth; H = Math.round(W * (W < 520 ? 1.05 : 0.78));
+    W = cv.clientWidth; H = Math.round(W * (W < 520 ? 0.85 : 0.6));
     cv.style.height = H + "px"; cv.width = W * dpr; cv.height = H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
@@ -282,7 +290,7 @@
       const target = open >= 0 ? 1 : 0;
       e += (target - e) * (1 - Math.exp(-dt / 0.15));
       if (Math.abs(target - e) < 0.005) e = target;
-      if (auto && !drag) yaw += 0.15 * dt;
+      if (auto && !drag) { autoT += dt; yaw = -0.45 + 0.3 * Math.sin(autoT * 0.5); }   // gentle sway, input stays on the left
       if (run) {
         const st = Math.floor((now - run.t0) / 650);
         if (st > 15) { run = null; setInfo(); }

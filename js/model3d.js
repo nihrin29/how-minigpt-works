@@ -20,8 +20,8 @@
   const n = (v) => v.toLocaleString("en-US");
 
   const HEADS = ["#7a4fb5", "#2f6db5", "#2a9d8f", "#4d9a3c", "#c9a227", "#d9622b", "#c2410c", "#b5306b", "#8b5cf6", "#0e7490", "#65a30d", "#a16207"];
-  const C = { token: "#2f6db5", embed: "#5b8fd1", ln: "#bdb3a0", attn: "#7a4fb5", proj: "#a78bd0", ff: "#d9622b", ffDown: "#b5521f", out: "#1f4d3a", pipe: "#2d6a4f", hot: "#e08a3c" };
-  const X = 16, Z = 6;   // drawn size of one T × C slab: 16 columns (each = 16 positions) × 6 deep (= 768)
+  const C = { block: "#3f7d63", token: "#2f6db5", embed: "#5b8fd1", ln: "#bdb3a0", attn: "#7a4fb5", proj: "#a78bd0", ff: "#d9622b", ffDown: "#b5521f", out: "#1f4d3a", pipe: "#2d6a4f", hot: "#e08a3c" };
+  const X = 8, Z = 4;   // drawn size of one T × C slab: 8 cubes tall (each = 32 positions) × 4 deep (= 768)
 
   // ---------- state ----------
   let W = 0, H = 0, yaw = -0.45, pitch = 0.25, zoom = 1, auto = true, autoT = 0;
@@ -35,9 +35,9 @@
     const hot = (b) => { if (b) { b.hot = true; b.alpha = 1; } };
     const stage = run ? run.stage : -1;   // which part the forward-pass animation is on
 
-    for (let i = 0; i < 16; i++) box(-7.5 + i, -4.2, 0, 0.78, 0.78, 0.78, C.token, "tokens");
+    for (let i = 0; i < 8; i++) box(-3.5 + i, -4.2, 0, 0.8, 0.8, 0.8, C.token, "tokens");
     if (stage === 0) boxes.forEach(hot);
-    const emb = box(0, -2.6, 0, X, 0.3, Z, C.embed, "embed", 0.9);
+    const emb = box(0, -2.6, 0, X, 0.5, Z, C.embed, "embed");
     if (stage === 1) hot(emb);
 
     // 13 blocks; the open one is "exploded" by e (0 = closed, 1 = fully open)
@@ -45,53 +45,45 @@
     const blockY = [], sub = [];
     for (let i = 0; i < 13; i++) {
       const t = i === open ? e : 0;
-      const gap = lerp(0.04, 0.9, t);
-      const showHeads = t > 0.02 || mode === "heads";
-      const layers = [
-        ["ln1", lerp(0.06, 0.18, t)], ["attn", lerp(0.4, 1.2, t)], ["proj", lerp(0, 0.25, t)],
-        ["ln2", lerp(0.06, 0.18, t)], ["ffUp", lerp(0.4, 0.7, t)], ["ffDown", lerp(0, 0.7, t)],
-      ];
-      const y0 = y;
-      const myBoxes = [];
-      layers.forEach(([kind, h]) => {
-        if (h < 0.01) return;
-        const cy = y + h / 2, tag = "block:" + i;
-        if (kind === "attn") {
-          const hg = lerp(0, 0.22, t), slice = (Z - 11 * hg) / 12;
-          for (let k = 0; k < 12; k++) {
-            const z = -Z / 2 + slice / 2 + k * (slice + hg);
-            myBoxes.push(box(0, cy, z, X, h, slice, showHeads ? HEADS[k] : C.attn, tag, showHeads ? 0.92 : 0.85));
-          }
-        } else if (kind === "ffUp") {
-          myBoxes.push(box(0, cy, 0, X, h, lerp(Z, 4 * Z, t), C.ff, tag, 0.85));
-        } else {
-          const col = kind === "proj" ? C.proj : kind === "ffDown" ? C.ffDown : C.ln;
-          myBoxes.push(box(0, cy, 0, X, h, Z, col, tag, 0.9));
-        }
-        if (t > 0.6) sub.push([kind, cy, i]);
-        y += h + gap;
-      });
-      blockY.push([y0, y - gap]);
-      if (i === open) focus = (y0 + y - gap) / 2;
+      const y0 = y, tag = "block:" + i, myBoxes = [];
+      if (t < 0.15) {
+        // closed: one plain solid box per block
+        myBoxes.push(box(0, y + 0.4, 0, X, 0.8, Z, mode === "ff" ? C.ff : C.block, tag));
+        y += 0.8;
+      } else {
+        // opened: each part is its own box with a clear gap between
+        const gap = 1.5 * t;
+        const parts = [["ln1", 0.3, C.ln], ["attn", 1.2, C.attn], ["proj", 0.4, C.proj], ["ln2", 0.3, C.ln], ["ffUp", 1.0, C.ff], ["ffDown", 0.6, C.ffDown]];
+        parts.forEach(([kind, h0, col], j) => {
+          const h = h0 * t, cy = y + h / 2;
+          if (kind === "attn" && (mode === "heads" || t > 0.6)) {
+            const slice = (Z - 11 * 0.12) / 12;   // 12 heads side by side, small gaps
+            for (let k = 0; k < 12; k++) myBoxes.push(box(0, cy, -Z / 2 + slice / 2 + k * (slice + 0.12), X, h, slice, HEADS[k], tag));
+          } else myBoxes.push(box(0, cy, 0, X, h, kind === "ffUp" ? lerp(Z, 2.2 * Z, t) : Z, col, tag));
+          if (t > 0.6) sub.push([kind, cy, i]);
+          y += h + (j < parts.length - 1 ? gap : 0);
+        });
+      }
+      blockY.push([y0, y]);
+      if (i === open) focus = (y0 + y) / 2;
       else if (e > 0.02) myBoxes.forEach((b) => (b.alpha *= 1 - 0.95 * e));   // fade the other blocks
-      if (mode === "ff") myBoxes.filter((b) => b.color === C.ff).forEach((b) => (b.hot = true));
       if (stage === 2 + i) myBoxes.forEach(hot);
-      y += lerp(0.38, 0.9, t);
+      y += lerp(0.75, 1.2, t);
     }
 
-    const lnf = box(0, y + 0.05, 0, X, 0.1, Z, C.ln, "head", 0.9);
-    const head = box(0, y + 0.55, 0, X, 0.4, 14, C.out, "head", 0.55);
-    const next = box(7.5, y + 1.6, 0, 0.78, 0.78, 0.78, C.hot, "head");
+    const lnf = box(0, y + 0.15, 0, X, 0.3, Z, C.ln, "head");
+    const head = box(0, y + 0.9, 0, X, 0.6, 8, C.out, "head");
+    const next = box(0, y + 2.2, 0, 0.9, 0.9, 0.9, C.hot, "head");
     if (stage === 15) [lnf, head, next].forEach(hot);
-    const topY = y + 2;
+    const topY = y + 2.8;
 
     // residual stream: a pipe at the left, joined to every block
     const pipeOn = mode === "residual";
-    box(-9.7, (-2.6 + y) / 2, 0, 0.45, y + 2.6, 0.45, C.pipe, "pipe", pipeOn ? 0.95 : 0.3);
-    if (pipeOn) blockY.forEach(([a, b]) => { box(-8.85, a + 0.05, 0, 1.3, 0.1, 0.3, C.pipe, "pipe", 0.9); box(-8.85, b - 0.05, 0, 1.3, 0.1, 0.3, C.pipe, "pipe", 0.9); });
+    box(-5.7, (-2.6 + y) / 2, 0, 0.4, y + 2.6, 0.4, C.pipe, "pipe", pipeOn ? 1 : 0.35);
+    if (pipeOn) blockY.forEach(([a, b]) => { box(-4.85, a + 0.05, 0, 1.3, 0.1, 0.3, C.pipe, "pipe"); box(-4.85, b - 0.05, 0, 1.3, 0.1, 0.3, C.pipe, "pipe"); });
     if (run && stage >= 1 && stage <= 15) {
       const yy = stage === 1 ? -2.6 : stage === 15 ? y : (blockY.at(stage - 2)[0] + blockY.at(stage - 2)[1]) / 2;
-      box(-9.7, yy, 0, 0.9, 0.9, 0.9, C.hot, "pipe");
+      box(-5.7, yy, 0, 0.8, 0.8, 0.8, C.hot, "pipe");
     }
 
     // ---------- labels for the current mode ----------
@@ -99,30 +91,31 @@
     const mid = (i) => (blockY.at(i)[0] + blockY.at(i)[1]) / 2;
     // (the model lies on its side: a label at x = 8 sits above a slab, at x = -8 below it)
     if (mode === "overview") {
-      L(-8, -4.2, 0, "Input: token IDs", 0, 22);
-      L(8, -2.6, 0, "Embedding", 0, -16);
-      L(8, mid(6), 0, "13 Transformer blocks", 0, -16, true);
-      L(-8, y + 0.55, 0, "Output layer: 8,192 scores", 0, 22);
-      L(8.2, y + 1.6, 0, "Next token", 0, -16);
+      L(-4.5, -4.2, 0, "Input: token IDs", 0, 22);
+      L(-4.5, -2.6, 0, "Embedding", 0, 40);
+      blockY.forEach((_, i) => L(4.5, mid(i), 0, String(i + 1), 0, -12));
+      L(-4.5, mid(6), 0, "13 Transformer blocks", 0, 22, true);
+      L(-4.5, y + 0.55, 0, "Output layer: 8,192 scores", 0, 22);
+      L(0.6, y + 2.2, 0, "Next token", 0, -16);
     }
     if (mode === "blocks") {
-      blockY.forEach((_, i) => L(8, mid(i), 0, String(i + 1), 0, -12, true));
-      L(-8, mid(6), 0, "13 blocks: same shape, different learned numbers", 0, 22);
+      blockY.forEach((_, i) => L(4.5, mid(i), 0, String(i + 1), 0, -12, true));
+      L(-4.5, mid(6), 0, "13 blocks: same shape, different learned numbers", 0, 22);
     }
-    if (mode === "context") dims.push({ a: [-8, -5.4, 0.6], b: [8, -5.4, 0.6], text: "context: 256 positions", left: true });
-    if (mode === "width") dims.push({ a: [8.4, -2.6, -Z / 2], b: [8.4, -2.6, Z / 2], text: "width: 768 numbers per position" });
-    if (mode === "residual") L(-9.7, mid(9), 0, "residual stream: x = x + block(x)", 0, 22, true);
+    if (mode === "context") dims.push({ a: [-4, -5.2, 0.6], b: [4, -5.2, 0.6], text: "context: 256 positions", left: true });
+    if (mode === "width") dims.push({ a: [4.6, -2.6, -Z / 2], b: [4.6, -2.6, Z / 2], text: "width: 768 numbers per position" });
+    if (mode === "residual") L(-5.7, mid(9), 0, "residual stream: x = x + block(x)", 0, 22, true);
     if (mode === "heads" && open >= 0 && e > 0.6) {
       const s = sub.find((q) => q[0] === "attn");
-      if (s) dims.push({ a: [8.4, s[1], -Z / 2 - 1.2], b: [8.4, s[1], Z / 2 + 1.2], text: "12 heads × 64 numbers = 768" });
+      if (s) dims.push({ a: [4.6, s[1], -Z / 2 - 1.2], b: [4.6, s[1], Z / 2 + 0.4], text: "12 heads × 64 numbers = 768" });
     }
     if (mode === "ff" && open >= 0 && e > 0.6) {
       const s = sub.find((q) => q[0] === "ffUp");
-      if (s) dims.push({ a: [8.4, s[1], -2 * Z], b: [8.4, s[1], 2 * Z], text: "3,072 = 4 × 768 (then GELU)" });
+      if (s) dims.push({ a: [4.6, s[1], -1.1 * Z], b: [4.6, s[1], 1.1 * Z], text: "3,072 = 4 × 768 (then GELU)" });
     }
     if (open >= 0 && e > 0.6 && (mode === "block" || mode === "overview")) {
-      const names = { ln1: "LayerNorm 1", attn: "12 attention heads", proj: "join heads + project", ln2: "LayerNorm 2", ffUp: "up: 768 → 3,072 + GELU", ffDown: "down: 3,072 → 768" };
-      const spot = { ln1: [-8, 22], attn: [8, -14], proj: [-8, 40], ln2: [8, -32], ffUp: [-8, 58], ffDown: [8, -50] };   // staggered above / below
+      const names = { ln1: "① LayerNorm", attn: "② 12 heads", proj: "③ join heads", ln2: "④ LayerNorm", ffUp: "⑤ FF up ×4", ffDown: "⑥ FF down" };
+      const spot = { ln1: [4.5, -16], attn: [-4.5, 22], proj: [4.5, -16], ln2: [-4.5, 22], ffUp: [4.5, -16], ffDown: [-4.5, 22] };   // alternate above / below
       sub.forEach(([k, cy]) => L(spot[k][0], cy, 0, names[k], 0, spot[k][1]));
     }
     return { boxes, labels, dims, minY: -4.6, maxY: topY, focus };
@@ -133,7 +126,7 @@
   function setCam(s) {
     const mid = (s.minY + s.maxY) / 2, span = s.maxY - s.minY;
     const t = open >= 0 ? e : 0;   // while a block opens, fly the camera to it
-    cam = { cx: lerp(mid, s.focus, t), cy: 0, sx: 0, dist: lerp(span * 1.25 + 10, 30, t) / zoom, f: H * 1.55, cyw: Math.cos(yaw), syw: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) };
+    cam = { cx: lerp(mid, s.focus, t), cy: 0, sx: 0, dist: lerp(span * 0.95 + 5, 24, t) / zoom, f: H * 1.55, cyw: Math.cos(yaw), syw: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) };
   }
   const rot = (x, y, z) => {   // world → camera (yaw around y, then pitch around x)
     const x1 = x * cam.cyw - z * cam.syw, z1 = x * cam.syw + z * cam.cyw;
@@ -205,14 +198,14 @@
   // ---------- explanations ----------
   const TEXT = {
     overview: `<b>The whole model, left to right.</b> 256 token IDs go in. The embedding turns each into 768 numbers. 13 identical Transformer blocks refine those numbers. The output layer turns them into 8,192 scores (one per possible next token) at every position.<br><b>${n(P.total)}</b> parameters in total. Drag to rotate, click any block to open it.`,
-    context: `<b>Context window (block_size) = 256.</b> The model reads up to 256 tokens at once, and every block works on all 256 positions in parallel. The drawing shows 16 columns to stay readable; each stands for 16 positions.<br>Position embedding: 256 × 768 = <b>${n(P.posEmb)}</b> parameters.`,
+    context: `<b>Context window (block_size) = 256.</b> The model reads up to 256 tokens at once, and every block works on all 256 positions in parallel. The drawing shows 8 cubes to stay readable; each stands for 32 positions.<br>Position embedding: 256 × 768 = <b>${n(P.posEmb)}</b> parameters.`,
     width: `<b>Model width (n_embd) = 768.</b> Every position carries a vector of 768 numbers through the whole model; that's the depth of every slab. These 768 numbers are the "residual stream".<br>Token embedding: 8,192 × 768 = <b>${n(P.tokEmb)}</b> parameters (shared with the output layer by weight tying).`,
     heads: `<b>12 attention heads per block, each 64 numbers wide: 12 × 64 = 768.</b> Each head looks for its own kind of relationship between positions (one might track the subject, another the previous word). Their outputs are joined back into 768 numbers and projected.<br>Attention per block: ${n(P.qkv)} (Q, K, V) + ${n(P.proj)} (projection) = <b>${n(P.attn)}</b>.`,
     blocks: `<b>13 blocks (n_layer).</b> Same shape, different learned numbers. Each block: LayerNorm → attention → add, then LayerNorm → feed-forward → add.<br>One block: <b>${n(P.block)}</b> parameters. All 13: <b>${n(13 * P.block)}</b>, which is ${((13 * P.block) / P.total * 100).toFixed(0)}% of the model.`,
     ff: `<b>Feed-forward: each position on its own goes 768 → 3,072 (4× wider) → GELU → back to 768.</b> The wide middle gives every token room to "think" about what attention gathered.<br>Per block: <b>${n(P.ff)}</b>. All 13: <b>${n(13 * P.ff)}</b>, the biggest share of the model.`,
     residual: `<b>Residual stream (the green pipe).</b> Blocks don't replace the 768 numbers, they <i>add</i> to them: <code>x = x + attn(ln1(x))</code>, then <code>x = x + ffwd(ln2(x))</code>. This highway lets the training signal (the gradient) flow straight down through all 13 blocks.`,
   };
-  const blockText = (i) => `<b>Block ${i + 1} of 13, opened.</b> Left to right: LayerNorm 1 (${n(P.ln)}) → 12 heads: Q, K, V (${n(P.qkv)}) → join heads + projection (${n(P.proj)}) → add to the stream → LayerNorm 2 (${n(P.ln)}) → up 768 → 3,072 (${n(P.ffUp)}) → GELU → down 3,072 → 768 (${n(P.ffDown)}) → add.<br>Total: <b>${n(P.block)}</b> parameters. Click the block again to close it.`;
+  const blockText = (i) => `<b>Block ${i + 1} of 13, opened.</b> ① LayerNorm (${n(P.ln)}) → ② 12 heads: Q, K, V (${n(P.qkv)}) → ③ join heads + projection (${n(P.proj)}), add to the stream → ④ LayerNorm (${n(P.ln)}) → ⑤ feed-forward up 768 → 3,072 + GELU (${n(P.ffUp)}) → ⑥ down 3,072 → 768 (${n(P.ffDown)}), add.<br>Total: <b>${n(P.block)}</b> parameters. Click the block again to close it.`;
   const STAGES = ["<b>Input.</b> 256 token IDs, numbers between 0 and 8,191. Shape (B, T) = (64, 256).",
     "<b>Embedding.</b> Each ID looks up its 768-number vector, and the position vector is added. Shape (64, 256, 768)."]
     .concat(Array.from({ length: 13 }, (_, i) => `<b>Block ${i + 1} of 13.</b> Attention lets each position gather information from earlier positions; the feed-forward then works on each position alone. Both results are added to the stream. Shape in and out: (64, 256, 768).`))
